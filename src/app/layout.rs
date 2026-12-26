@@ -248,3 +248,94 @@ fn approval_rows(
     }
     rows
 }
+
+// -- Vertical geometry ------------------------------------------------------
+//
+// The floor measures text (DirectWrite); this module positions it. The
+// inputs are the heights the floor measured, so the arithmetic - the
+// order, the gaps, the frames' padding, the total - is testable with no
+// font. Everything is in DIPs.
+
+/// Gaps and paddings of the transcript column, in DIPs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Metrics {
+    /// Space between two blocks.
+    pub block_gap: f32,
+    /// Space between two rows of one block.
+    pub row_gap: f32,
+    /// Padding inside a framed block, on every side.
+    pub padding: f32,
+    /// A button's height; its width is its text's, plus this twice.
+    pub button_h: f32,
+    /// A text input's height.
+    pub input_h: f32,
+}
+
+impl Default for Metrics {
+    fn default() -> Self {
+        Metrics {
+            block_gap: 10.0,
+            row_gap: 3.0,
+            padding: 8.0,
+            button_h: 24.0,
+            input_h: 26.0,
+        }
+    }
+}
+
+/// One row, positioned: where it goes in the column and how tall it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed {
+    /// Top edge, in DIPs from the top of the transcript.
+    pub top: f32,
+    /// Height, in DIPs.
+    pub height: f32,
+    /// This row's block is framed.
+    pub framed: bool,
+}
+
+/// Position every row of every block. `frames` and `rows` are one entry
+/// per block (what [`block_rows`] returned); `heights` holds the measured
+/// text height for each `Row::Text` in order (buttons and inputs have
+/// fixed heights). Returns each row's placement and the column's total
+/// height.
+pub fn place(
+    blocks: &[(Frame, Vec<Row>)],
+    heights: &[f32],
+    m: &Metrics,
+) -> (Vec<Vec<Placed>>, f32) {
+    let mut y = 0.0;
+    let mut out = Vec::with_capacity(blocks.len());
+    let mut h = heights.iter();
+    for (bi, (frame, rows)) in blocks.iter().enumerate() {
+        if bi > 0 {
+            y += m.block_gap;
+        }
+        let framed = *frame != Frame::None;
+        if framed {
+            y += m.padding;
+        }
+        let mut placed = Vec::with_capacity(rows.len());
+        for (ri, row) in rows.iter().enumerate() {
+            if ri > 0 {
+                y += m.row_gap;
+            }
+            let height = match row {
+                Row::Text(_, _) => h.next().copied().unwrap_or(0.0),
+                Row::Button { .. } => m.button_h,
+                Row::Input { .. } => m.input_h,
+            };
+            placed.push(Placed {
+                top: y,
+                height,
+                framed,
+            });
+            y += height;
+        }
+        if framed {
+            y += m.padding;
+        }
+        out.push(placed);
+    }
+    (out, y)
+}

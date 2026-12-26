@@ -2,7 +2,7 @@
 //! view's display rules, over rows instead of egui shapes.
 
 use super::block::{ApprovalResolution, ChatBlock, ToolStatus};
-use super::layout::{Action, Frame, Row, Style, block_rows};
+use super::layout::{Action, Frame, Metrics, Placed, Row, Style, block_rows, place};
 use super::rpc;
 use super::rpc::{RequestKind, RhoEvent};
 use super::{AppState, Effect, Effects};
@@ -437,4 +437,94 @@ fn long_text_offers_expand_and_collapse_but_short_text_does_not() {
         matches!(&rows[1], Row::Text(t, Style::Output) if t.contains("more chars")),
         "{rows:?}"
     );
+}
+
+// -- Vertical geometry --
+
+#[test]
+fn place_stacks_blocks_with_gaps_and_pads_only_framed_ones() {
+    let m = super::layout::Metrics {
+        block_gap: 10.0,
+        row_gap: 2.0,
+        padding: 5.0,
+        button_h: 20.0,
+        input_h: 22.0,
+    };
+    let blocks = vec![
+        (
+            Frame::None,
+            vec![Row::Text("plain info".into(), Style::Info)],
+        ), // unframed, h 14
+        (
+            Frame::User,
+            vec![
+                Row::Text("hello".into(), Style::User),
+                Row::Text("more".into(), Style::User),
+            ],
+        ), // framed, h 16, 18
+        (
+            Frame::Approval,
+            vec![
+                Row::Button {
+                    label: "Deny".into(),
+                    action: Action::Deny(0),
+                },
+                Row::Input {
+                    draft: String::new(),
+                    action: Action::Redirect(0),
+                },
+            ],
+        ),
+    ];
+    let (placed, total) = place(&blocks, &[14.0, 16.0, 18.0], &m);
+    // block 0: text at 0, height 14. y -> 14
+    assert_eq!(
+        placed[0],
+        vec![Placed {
+            top: 0.0,
+            height: 14.0,
+            framed: false
+        }]
+    );
+    // gap 10 -> 24; padding 5 -> 29; text 16 -> 45; gap 2 -> 47; text 18 -> 65; padding 5 -> 70
+    assert_eq!(
+        placed[1],
+        vec![
+            Placed {
+                top: 29.0,
+                height: 16.0,
+                framed: true
+            },
+            Placed {
+                top: 47.0,
+                height: 18.0,
+                framed: true
+            }
+        ]
+    );
+    // gap 10 -> 80; padding 5 -> 85 (an approval IS framed); button 20 -> 105;
+    // gap 2 -> 107; input 22 -> 129; padding 5 -> 134
+    assert_eq!(
+        placed[2],
+        vec![
+            Placed {
+                top: 85.0,
+                height: 20.0,
+                framed: true
+            },
+            Placed {
+                top: 107.0,
+                height: 22.0,
+                framed: true
+            },
+        ]
+    );
+    assert_eq!(total, 134.0);
+}
+
+#[test]
+fn place_with_no_blocks_is_empty_and_zero_tall() {
+    let (placed, total) = place(&[], &[], &Metrics::default());
+    assert!(placed.is_empty());
+    assert_eq!(total, 0.0);
 }
