@@ -717,3 +717,134 @@ fn jstr_opt(v: Option<&Value>, key: &str) -> Option<String> {
         .and_then(Value::as_str)
         .map(str::to_owned)
 }
+
+/// The composer: the text being typed, and where the caret is. Pure
+/// - the floor turns key presses into calls and draws what this says.
+///
+/// The behaviours are rho-egui's, in order of user visibility: the
+/// placeholder says "steer" while the agent runs; Enter submits and
+/// takes the text; Shift+Enter is a newline; nothing happens unless
+/// the composer has focus (the approval redirect box owns Enter when
+/// it is open); focus returns to the composer after a submit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Composer {
+    /// The draft, exactly as typed, newlines included.
+    pub text: String,
+    /// Byte offset into `text` of the caret. Always on a char boundary.
+    pub caret: usize,
+    /// Whether keystrokes are the composer's. The composer starts
+    /// focused (`lock_focus` in rho-egui) and takes focus back after
+    /// a submit; a modal or the redirect box takes it away.
+    pub focused: bool,
+}
+
+impl Default for Composer {
+    /// Focused, empty, caret at 0: rho-egui's `lock_focus(true)`.
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            caret: 0,
+            focused: true,
+        }
+    }
+}
+
+impl Composer {
+    /// What the empty box shows, by whether the agent is running.
+    pub fn placeholder(&self, busy: bool) -> &'static str {
+        if busy {
+            "Steer the agent... (Enter to send, Shift+Enter for newline)"
+        } else {
+            "Type a message... (Enter to send, Shift+Enter for newline)"
+        }
+    }
+
+    /// Insert text at the caret (typing, or paste). The caret moves
+    /// with it.
+    pub fn insert(&mut self, text: &str) {
+        if !self.focused {
+            return;
+        }
+        let c = self.boundary(self.caret);
+        self.text.insert_str(c, text);
+        self.caret = c + text.len();
+    }
+
+    /// Delete one char before the caret. No-op at the start.
+    pub fn backspace(&mut self) {
+        if !self.focused {
+            return;
+        }
+        let c = self.boundary(self.caret);
+        if let Some(prev) = self.text[..c].chars().next_back() {
+            self.caret = c - prev.len_utf8();
+            self.text.drain(self.caret..c);
+        }
+    }
+
+    /// Ctrl+Backspace: delete the word before the caret, and any
+    /// space between it and the caret.
+    pub fn backspace_word(&mut self) {
+        if !self.focused {
+            return;
+        }
+        let c = self.boundary(self.caret);
+        // Walk back over the space, then over the word, one char at a
+        // time: `trim_end` would hand back the word's last char, not its
+        // start, and cut a single letter.
+        let mut start = c;
+        let before = &self.text[..c];
+        for (i, ch) in before.char_indices().rev() {
+            if start == c && ch.is_whitespace() {
+                start = i;
+                continue;
+            }
+            if start < c && !ch.is_whitespace() {
+                start = i;
+                continue;
+            }
+            break;
+        }
+        self.text.drain(start..c);
+        self.caret = start;
+    }
+
+    /// A newline (Shift+Enter) at the caret.
+    pub fn newline(&mut self) {
+        self.insert("\n");
+    }
+
+    /// Enter: the draft, if it says anything, for [`AppState::submit_message`],
+    /// which decides user vs steer from `busy`. Takes the text;
+    /// `None` for a blank draft, so a space-only draft never reaches rho.
+    pub fn submit(&mut self) -> Option<String> {
+        if !self.focused {
+            return None;
+        }
+        if self.text.trim().is_empty() {
+            return None;
+        }
+        self.caret = 0;
+        Some(std::mem::take(&mut self.text))
+    }
+
+    /// After a submit, or on launch: the composer owns the keyboard.
+    pub fn refocus(&mut self) {
+        self.focused = true;
+    }
+
+    /// The redirect box or a modal opened: it owns the keyboard.
+    pub fn blur(&mut self) {
+        self.focused = false;
+    }
+
+    /// The caret, snapped to the nearest char boundary (paste of a
+    /// multi-byte char at an odd offset, say).
+    fn boundary(&self, caret: usize) -> usize {
+        let mut c = caret.min(self.text.len());
+        while !self.text.is_char_boundary(c) {
+            c -= 1;
+        }
+        c
+    }
+}

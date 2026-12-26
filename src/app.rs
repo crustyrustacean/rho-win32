@@ -37,6 +37,9 @@ pub mod usage;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod composer_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod history_state_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
