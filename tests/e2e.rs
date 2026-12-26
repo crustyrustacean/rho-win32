@@ -251,6 +251,7 @@ fn a_prompt_streams_a_whole_turn_into_the_transcript() {
 /// which is darker than the paper. On a desktop that cannot be captured
 /// the pixel half says so and the scenario rests on its state checks.
 #[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
 fn help_opens_a_panel_over_the_transcript_and_escape_closes_it() {
     support::run("modals: Help opens a drawn panel; Escape closes it", || {
         let mut app = App::launch_fake(&[])?;
@@ -316,6 +317,7 @@ fn help_opens_a_panel_over_the_transcript_and_escape_closes_it() {
 /// harness's query, in pixels - so the click lands where the button was
 /// DRAWN, not where a test guesses.
 #[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
 fn a_click_on_the_panels_close_button_closes_it_and_a_click_on_its_text_does_not() {
     support::run(
         "modals: a click on Close closes the panel; a click on its text does not",
@@ -368,6 +370,151 @@ fn a_click_on_the_panels_close_button_closes_it_and_a_click_on_its_text_does_not
             app.wait_text("@composer")?;
             let shown = app.visible_text();
             assert!(!shown.contains("@modal"), "Close closed it: {shown:?}");
+            app.close()?;
+            Ok(())
+        },
+    );
+}
+
+/// The keyboard in a panel, as egui's defaults: Tab takes the first
+/// button, Tab again moves on, the selected row is MARKED (a pixel in
+/// the theme's marker colour, at the row's left edge - and the next row
+/// has no bar), and Enter presses it. Then typing into the model
+/// picker's filter lands there - in the filter, not the composer - and
+/// Backspace edits it. The pixel half needs a readable paper; without
+/// one it says so and the scenario rests on its state checks.
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn tab_marks_the_rows_enter_presses_one_and_typing_lands_in_the_filter() {
+    support::run(
+        "modals: Tab marks rows, Enter presses, typing lands in the panel's input",
+        || {
+            let mut app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            let id_of = |want: rho_win32::app::Command| match rho_win32::app::menu_items()
+                .position(|i| i.command == want)
+            {
+                Some(i) => i as u32 + 1,
+                None => panic!("{want:?} is on the bar"),
+            };
+            // View > Context: text, then four buttons - Compact, Clear,
+            // New Session, Close - and no input.
+            app.command(id_of(rho_win32::app::Command::Context));
+            app.wait_text("@modal")?;
+            let n = app.modal_row_count();
+            assert!(n >= 4, "context rows: {n}");
+            // The theme, read from the bare paper BEFORE the panel's
+            // mark is looked for - or not capturable, and the pixel half
+            // is skipped (the paper check that decided it is the same
+            // one the other scenarios trust).
+            let theme = app.palette()?;
+            // The first button's row: the text rows come first, and the
+            // app's own account says how many.
+            let text_rows = app
+                .visible_text()
+                .lines()
+                .skip_while(|l| !l.starts_with("@modal"))
+                .skip(1)
+                .take_while(|l| !l.starts_with('['))
+                .count();
+            // Tab: the first button (Compact) is selected.
+            app.key(0x09);
+            app.sync();
+            let shown = app.visible_text();
+            assert!(shown.contains("@modal"), "still open: {shown:?}");
+            if let Some(theme) = theme {
+                // Compact is the first button; Clear the next, on the same
+                // line (the trailing buttons share one), to its right.
+                let Some((x, y, _, h)) = app.modal_row_rect(text_rows) else {
+                    panic!("Compact's rect, row {text_rows}");
+                };
+                let Some((x2, _, _, _)) = app.modal_row_rect(text_rows + 1) else {
+                    panic!("Clear's rect, row {}", text_rows + 1);
+                };
+                assert!(x2 > x, "Clear is to the right of Compact: {x2} vs {x}");
+                win::top(app.hwnd);
+                let bmp = win::capture(app.hwnd)?;
+                win::untop(app.hwnd);
+                // The bar: 6..2 DIPs left of the row, in px.
+                let sx = app.dpi().0 / 96.0;
+                let bar_x = (x as f32 - 4.0 * sx).round() as i32;
+                let at = |y: i32, h: i32| (y as f32 + h as f32 / 2.0).round() as i32;
+                for i in 0..n {
+                    eprintln!("  probe row {i}: {:?}", app.modal_row_rect(i));
+                }
+                eprintln!(
+                    "  probe: bmp {}x{} text_rows={text_rows} dpi={:?}",
+                    bmp.w,
+                    bmp.h,
+                    app.dpi()
+                );
+                let px = bmp.rgb(bar_x, at(y, h));
+                assert_eq!(
+                    px,
+                    win::rgb(theme.marker),
+                    "the selected row's bar is the marker colour at x={bar_x}"
+                );
+                let bar_x2 = (x2 as f32 - 4.0 * sx).round() as i32;
+                let px2 = bmp.rgb(bar_x2, at(y, h));
+                assert_ne!(px2, win::rgb(theme.marker), "an unselected row has no bar");
+            } else {
+                eprintln!("  modals: the paper is not readable; the marker's pixel check SKIPPED");
+            }
+            // Tab three more: Close, which the account names as the
+            // cursor's row; Enter presses it: the panel closes.
+            // Tab three more: Close. Each Tab waits for the cursor to
+            // have MOVED before the next is posted: three keys posted
+            // back-to-back with no read between them lost one, once -
+            // a harness timing artifact (the app's repaint chain from
+            // the first Tab runs between the second's down and up), not
+            // an app behaviour, and this is the honest way to wait.
+            let cursor = |app: &App| {
+                app.visible_text()
+                    .lines()
+                    .find_map(|l| l.strip_prefix("@modal-sel ").map(str::to_owned))
+            };
+            let mut cur = cursor(&app);
+            for _ in 0..3 {
+                let before = cur.clone();
+                app.key(0x09);
+                cur = support::wait_for("the cursor to move", support::secs(5), || {
+                    let c = cursor(&app);
+                    (c != before).then_some(c)
+                })?;
+            }
+            let shown = app.visible_text();
+            let last = app.modal_row_count() - 1;
+            assert!(
+                shown.contains(&format!("@modal-sel {last}")),
+                "the cursor is on the last row, Close: {shown:?}"
+            );
+            app.key(0x0D);
+            app.sync();
+            app.wait_text("@composer")?;
+            let shown = app.visible_text();
+            assert!(
+                !shown.contains("@modal"),
+                "Enter on Close closed it: {shown:?}"
+            );
+            // The model picker: typing lands in the filter.
+            app.command(id_of(rho_win32::app::Command::ChooseModel));
+            app.wait_text("@modal")?;
+            app.type_text("cla");
+            app.sync();
+            let shown = app.visible_text();
+            assert!(
+                shown.contains("@modal\nSelect model\n[cla]\n"),
+                "typed into the filter: {shown:?}"
+            );
+            app.key(0x08);
+            app.sync();
+            let shown = app.visible_text();
+            assert!(shown.contains("[cl]"), "Backspace edited it: {shown:?}");
+            assert!(
+                !shown.contains("@composer cla"),
+                "and never the composer: {shown:?}"
+            );
+            app.key(0x1B);
             app.close()?;
             Ok(())
         },

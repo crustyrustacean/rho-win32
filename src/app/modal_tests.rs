@@ -329,3 +329,194 @@ fn a_stats_reply_with_nothing_requested_opens_nothing() {
     );
     assert_eq!(app.open_modal, ModalId::None);
 }
+
+// ---- the keyboard in a panel --------------------------------------------
+//
+// rho-egui has no keyboard code of its own in its modals: it inherits
+// egui's - Tab walks the widgets, Enter/Space presses the focused button,
+// typing lands in the focused TextEdit. These are those defaults, as the
+// app decides them. The floor only routes keys here while a panel is open.
+
+fn press(key: Key) -> KeyEvent {
+    KeyEvent {
+        key,
+        modifiers: Modifiers {
+            ctrl: false,
+            shift: false,
+            alt: false,
+        },
+        repeat: false,
+    }
+}
+
+fn shift(key: Key) -> KeyEvent {
+    let mut e = press(key);
+    e.modifiers.shift = true;
+    e
+}
+
+fn open(id: ModalId) -> AppState {
+    AppState {
+        open_modal: id,
+        ..AppState::default()
+    }
+}
+
+/// The selectable rows of the open panel: buttons and inputs, in order.
+fn selectable(s: &AppState) -> Vec<usize> {
+    crate::app::layout::modal_rows(s)
+        .1
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !matches!(r, crate::app::layout::Row::Text(..)))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+#[test]
+fn tab_walks_the_clickable_rows_and_wraps_and_shift_tab_goes_back() {
+    let mut s = open(ModalId::Context);
+    // Context: Compact, Clear, New Session, Close - four buttons, rows
+    // after the text. As egui's, nothing is selected on open; the first
+    // Tab takes the first; Tab walks forward and wraps; Shift+Tab walks
+    // back and wraps.
+    let n = selectable(&s).len();
+    assert_eq!(n, 4, "context has four buttons");
+    assert_eq!(s.modal_sel, None, "nothing selected on open");
+    let _ = handle_key(&mut s, press(Key::Tab));
+    assert_eq!(
+        s.modal_sel,
+        Some(selectable(&s)[0]),
+        "the first Tab takes the first"
+    );
+    let _ = handle_key(&mut s, press(Key::Tab));
+    assert_eq!(s.modal_sel, Some(selectable(&s)[1]));
+    let _ = handle_key(&mut s, press(Key::Tab));
+    let _ = handle_key(&mut s, press(Key::Tab));
+    assert_eq!(s.modal_sel, Some(selectable(&s)[3]), "the last");
+    let _ = handle_key(&mut s, press(Key::Tab));
+    assert_eq!(s.modal_sel, Some(selectable(&s)[0]), "wraps to the first");
+    let _ = handle_key(&mut s, shift(Key::Tab));
+    assert_eq!(s.modal_sel, Some(selectable(&s)[3]), "back, and wraps");
+    let _ = handle_key(&mut s, shift(Key::Tab));
+    assert_eq!(s.modal_sel, Some(selectable(&s)[2]), "back");
+}
+
+#[test]
+fn enter_on_a_selected_button_fires_it_and_on_an_input_does_nothing() {
+    let mut s = open(ModalId::Context);
+    // Cursor on the first selectable: Compact. Enter fires it, which
+    // sends compact and CLOSES the panel (handle_action's rule).
+    s.modal_sel = Some(selectable(&s)[0]);
+    let e = handle_key(&mut s, press(Key::Enter));
+    assert!(
+        sent(&e).iter().any(|k| **k == RequestKind::Compact),
+        "Enter pressed Compact"
+    );
+    assert_eq!(s.open_modal, ModalId::None, "and the panel closed");
+    // Space is the same key to a button.
+    let mut s = open(ModalId::Context);
+    s.modal_sel = Some(selectable(&s)[1]);
+    let e = handle_key(&mut s, press(Key::Space));
+    assert!(
+        sent(&e).iter().any(|k| **k == RequestKind::Clear),
+        "Space pressed Clear"
+    );
+    // An input: Enter is not a submit (a single-line field, as egui's).
+    let mut s = open(ModalId::Models);
+    let input = selectable(&s).into_iter().find(|&i| {
+        matches!(
+            crate::app::layout::modal_rows(&s).1[i],
+            crate::app::layout::Row::Input { .. }
+        )
+    });
+    let input = input.expect("the picker has an input");
+    s.modal_sel = Some(input);
+    let e = handle_key(&mut s, press(Key::Enter));
+    assert!(sent(&e).is_empty(), "Enter on the input sends nothing");
+    assert_eq!(s.open_modal, ModalId::Models, "and the panel stays");
+    // Nothing selected: Enter is nobody's.
+    let mut s = open(ModalId::Context);
+    s.modal_sel = None;
+    let e = handle_key(&mut s, press(Key::Enter));
+    assert!(sent(&e).is_empty());
+}
+
+#[test]
+fn typing_goes_to_the_panels_input_and_never_the_composer() {
+    // The picker's filter.
+    let mut s = open(ModalId::Models);
+    s.models = vec![("a/b".to_owned(), "openrouter".to_owned())];
+    let e = s.handle_char("cla");
+    assert_eq!(s.model_filter, "cla", "typed into the filter");
+    assert_eq!(s.composer.text, "", "not the composer");
+    assert!(e.iter().any(|x| matches!(x, Effect::Repaint)));
+    // Backspace edits it, and the composer is untouched.
+    let _ = handle_key(&mut s, press(Key::Backspace));
+    assert_eq!(s.model_filter, "cl");
+    assert_eq!(s.composer.text, "");
+    // The branch manager's name field.
+    let mut s = open(ModalId::Branches);
+    s.branches = vec![];
+    let _ = s.handle_char("dev");
+    assert_eq!(s.branch_name_input, "dev");
+    // A panel with no input: typing goes nowhere - still not the composer.
+    let mut s = open(ModalId::Help);
+    let _ = s.handle_char("x");
+    assert_eq!(
+        s.composer.text, "",
+        "Help has no input; the composer stays empty"
+    );
+    assert_eq!(s.model_filter, "", "and no field changed");
+    // Backspace in Help: nowhere, harmless.
+    let _ = handle_key(&mut s, press(Key::Backspace));
+    assert_eq!(s.composer.text, "");
+}
+
+#[test]
+fn opening_a_panel_resets_the_cursor_and_closing_forgets_it() {
+    let mut s = AppState::default();
+    assert_eq!(s.modal_sel, None, "nothing open, no cursor");
+    // Context has four buttons, so "the second Tab moves on" is a fact.
+    crate::app::handle_command(&mut s, crate::app::Command::Context);
+    assert_eq!(s.open_modal, ModalId::Context);
+    assert_eq!(s.modal_sel, None, "opens with nothing selected, as egui's");
+    let rows = selectable(&s);
+    let _ = handle_key(&mut s, press(Key::Tab));
+    assert_eq!(s.modal_sel, Some(rows[0]), "the first Tab takes the first");
+    let _ = handle_key(&mut s, press(Key::Tab));
+    assert_eq!(s.modal_sel, Some(rows[1]), "and the second moves on");
+    let _ = handle_key(&mut s, press(Key::Escape));
+    assert_eq!(s.modal_sel, None, "closed: the cursor is forgotten");
+    // Reopening starts over, not where it was left.
+    crate::app::handle_command(&mut s, crate::app::Command::Context);
+    assert_eq!(s.modal_sel, None);
+    let _ = handle_key(&mut s, press(Key::Tab));
+    assert_eq!(s.modal_sel, Some(rows[0]), "the first row again");
+}
+
+/// The cursor is in the app's own account of what it shows: the harness
+/// cannot read a selection off pixels reliably (a 4-DIP bar), and the
+/// frame is built from this account. `@modal-sel <row>` after the rows,
+/// or nothing when no row is selected.
+#[test]
+fn visible_text_names_the_selected_row() {
+    let mut s = open(ModalId::Context);
+    assert!(
+        !crate::app::visible_text(&s).contains("@modal-sel"),
+        "nothing selected, no line"
+    );
+    let _ = handle_key(&mut s, press(Key::Tab));
+    let text = crate::app::visible_text(&s);
+    let sel = text
+        .lines()
+        .find(|l| l.starts_with("@modal-sel "))
+        .expect("a cursor line");
+    let n: usize = sel["@modal-sel ".len()..].parse().expect("a row index");
+    assert_eq!(Some(n), s.modal_sel);
+    // The row it names is a button - Compact, the first.
+    let (_, rows) = crate::app::layout::modal_rows(&s);
+    assert!(
+        matches!(&rows[n], crate::app::layout::Row::Button { label, .. } if label == "Compact")
+    );
+}

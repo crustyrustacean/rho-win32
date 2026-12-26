@@ -170,6 +170,8 @@ pub(super) struct Frame {
     /// The open modal's rows, as the app lays them out. Empty when no
     /// modal is open.
     modal: Vec<app::layout::Row>,
+    /// The keyboard cursor's row in the modal, if any.
+    modal_sel: Option<usize>,
 }
 
 /// One block of the transcript as the floor draws it: a frame, then rows.
@@ -192,6 +194,7 @@ impl Frame {
             composer: Vec::new(),
             composer_is_draft: false,
             modal: Vec::new(),
+            modal_sel: None,
         }
     }
 }
@@ -214,6 +217,7 @@ pub(super) fn frame(state: &app::AppState) -> Frame {
         composer: app::layout::composer_text(state).encode_utf16().collect(),
         composer_is_draft: !state.composer.text.is_empty(),
         modal: app::layout::modal_rows(state).1,
+        modal_sel: state.modal_sel,
     }
 }
 
@@ -276,6 +280,9 @@ struct FlatRow {
     /// A button's label or an input's draft, laid out - built in
     /// `layout_rows`, never inside the draw ([PAIN] #35).
     label: Option<IDWriteTextLayout>,
+    /// The keyboard cursor is on this row (the modal only; the
+    /// transcript has no cursor). Drawn marked.
+    selected: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -543,6 +550,25 @@ impl D2dRenderer {
         let card = modal_card(content_h, width_dip, self.window_h);
         self.modal_card = Some(card);
         let left = card.left + MODAL_PAD;
+        // A panel taller than the card keeps its trailing buttons in
+        // view: the content that overflows is the text, and the card's
+        // clip hides it; the buttons - Close, always - are shifted up so
+        // their last line sits flush with the card's bottom. The trailing
+        // run is the buttons at the END of the row list, contiguous.
+        let over = (card.top + MODAL_PAD + content_h + MODAL_PAD - card.bottom).max(0.0);
+        let trailing_from = rows
+            .iter()
+            .rposition(|r| matches!(r, app::layout::Row::Text(..)))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        // The buttons keep their place relative to each other; the whole
+        // run moves up by the overflow, so its last line ends flush with
+        // the card's bottom.
+        let shift = if trailing_from < rows.len() {
+            over
+        } else {
+            0.0
+        };
         let mut btn_x = left;
         let mut btn_top = f32::MIN;
         for (ti, (row, p)) in rows.iter().zip(&placed).enumerate() {
@@ -550,7 +576,8 @@ impl D2dRenderer {
                 btn_x = left;
                 btn_top = p.top;
             }
-            let top = card.top + MODAL_PAD + p.top;
+            let lift = if ti >= trailing_from { shift } else { 0.0 };
+            let top = card.top + MODAL_PAD + p.top - lift;
             let (kind, style, text) = match row {
                 app::layout::Row::Text(_, style) => (RowKind::Text, *style, Some(ti)),
                 _ => (RowKind::Button, app::layout::Style::Button, None),
@@ -588,6 +615,7 @@ impl D2dRenderer {
                 kind,
                 style,
                 text,
+                selected: frame.modal_sel == Some(ti),
                 label: if is_text {
                     None
                 } else {
@@ -739,6 +767,7 @@ impl D2dRenderer {
                     style,
                     kind,
                     label,
+                    selected: false,
                 });
             }
         }
@@ -870,6 +899,7 @@ impl D2dRenderer {
                 &frame.palette,
                 frame.theme.paper,
                 base_y,
+                frame.theme.marker,
             );
             target.rt.PopAxisAlignedClip();
             // The modal, over everything in the body: the body dimmed,
@@ -907,6 +937,7 @@ impl D2dRenderer {
                     &frame.palette,
                     frame.theme.paper,
                     0.0,
+                    frame.theme.marker,
                 );
                 target.rt.PopAxisAlignedClip();
             }
@@ -1102,6 +1133,18 @@ impl D2dRenderer {
         ))
     }
 
+    /// Which modal rows carry the keyboard cursor's mark (0 or 1 of
+    /// them: the selected row, if any).
+    #[cfg(test)]
+    pub(super) fn modal_marks(&self) -> Vec<usize> {
+        self.modal_flat
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.selected)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     /// How many rows the last layout gave the modal.
     #[cfg(test)]
     pub(super) fn modal_counts(&self) -> usize {
@@ -1142,6 +1185,7 @@ fn draw_rows(
     palette: &app::layout::Palette,
     paper: app::Rgba,
     base_y: f32,
+    marker: app::Rgba,
 ) {
     let m = app::layout::Metrics::default();
     // SAFETY: target and brushes are live, and every layout was built
@@ -1151,6 +1195,20 @@ fn draw_rows(
             let mut r = row.rect;
             r.top += base_y;
             r.bottom += base_y;
+            // The keyboard cursor: a bar in the theme's marker colour
+            // at the row's left edge, before the row itself.
+            if row.selected {
+                target.fill.SetColor(&color(marker));
+                target.rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: r.left - 6.0,
+                        top: r.top,
+                        right: r.left - 2.0,
+                        bottom: r.bottom,
+                    },
+                    &target.fill,
+                );
+            }
             let ink = palette.ink(row.style);
             match row.kind {
                 RowKind::Text => {
@@ -1407,6 +1465,7 @@ mod transcript_tests {
                 style: Style::Response,
                 text: Some(0),
                 label: None,
+                selected: false,
             },
             FlatRow {
                 rect: rect(10.0, 30.0, 80.0, 54.0),
@@ -1414,6 +1473,7 @@ mod transcript_tests {
                 style: Style::Button,
                 text: None,
                 label: None,
+                selected: false,
             },
             FlatRow {
                 rect: rect(88.0, 30.0, 150.0, 54.0),
@@ -1421,6 +1481,7 @@ mod transcript_tests {
                 style: Style::Button,
                 text: None,
                 label: None,
+                selected: false,
             },
             FlatRow {
                 rect: rect(10.0, 60.0, 300.0, 84.0),
@@ -1428,6 +1489,7 @@ mod transcript_tests {
                 style: Style::Button,
                 text: None,
                 label: None,
+                selected: false,
             },
         ];
         // Inside each button, by its own rect.
@@ -1525,6 +1587,73 @@ mod transcript_tests {
             "the point is off the card: {at:?}"
         );
         assert_eq!(r.modal_click(at), None, "outside the card, nothing");
+    }
+
+    /// The keyboard cursor is VISIBLE: the selected modal row is
+    /// marked - a filled bar behind it in the palette's selection ink -
+    /// and only that row. Without this the keyboard is blind.
+    /// A panel taller than the body keeps its BUTTONS in view: the text
+    /// that does not fit is clipped (the card's clip does that), but the
+    /// trailing button rows - Close, always - are placed at the card's
+    /// bottom, never below it. Found by the keyboard e2e: Context's four
+    /// buttons sat at y=1083 on an 888-pixel window, unreachable by mouse
+    /// or Tab, and only Escape could close it.
+    #[test]
+    fn a_tall_panel_keeps_its_trailing_buttons_inside_the_card() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let mut f = frame_with(vec![]);
+        let mut rows: Vec<Row> = (0..60)
+            .map(|i| Row::Text(format!("line {i}"), Style::Response))
+            .collect();
+        for label in ["Compact", "Clear", "New Session", "Close"] {
+            rows.push(Row::Button {
+                label: label.into(),
+                action: Action::CloseModal,
+            });
+        }
+        f.modal = rows;
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        let card = r.modal_card().expect("a card");
+        let n = r.modal_counts();
+        assert_eq!(n, 64);
+        // The four buttons share one line at the card's bottom, inside it.
+        let b0 = r.modal_row_rect(n - 4).expect("button");
+        let b3 = r.modal_row_rect(n - 1).expect("Close");
+        assert_eq!(b0.top, b3.top, "the trailing buttons share a line");
+        assert!(
+            b3.bottom <= card.bottom + 0.01,
+            "Close inside the card: {b3:?} vs {card:?}"
+        );
+        assert!(b0.top >= card.top, "and below the card's top");
+        // The text rows run from the card's top downward and are clipped
+        // by the card - some of them past its bottom, which is the draw's
+        // clip's job, not the layout's.
+        let t0 = r.modal_row_rect(0).expect("text");
+        assert!(t0.top >= card.top);
+    }
+
+    #[test]
+    fn the_selected_modal_row_is_marked_and_no_other_is() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let mut f = frame_with(vec![]);
+        f.modal = vec![
+            Row::Text("Context".into(), Style::Response),
+            Row::Button {
+                label: "Compact".into(),
+                action: Action::Compact,
+            },
+            Row::Button {
+                label: "Clear".into(),
+                action: Action::Clear,
+            },
+        ];
+        f.modal_sel = Some(2);
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        let marks = r.modal_marks();
+        assert_eq!(marks, vec![2], "exactly the selected row is marked");
+        f.modal_sel = None;
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        assert!(r.modal_marks().is_empty(), "no cursor, no marks");
     }
 
     #[test]

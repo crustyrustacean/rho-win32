@@ -291,6 +291,13 @@ impl App {
         win::fence(self.hwnd);
     }
 
+    /// The window's DPI, as the floor reads it: what turns a DIP into a
+    /// pixel for a scenario that wants to probe at a drawn position.
+    pub fn dpi(&self) -> (f32, f32) {
+        let d = win::dpi(self.hwnd) as f32;
+        (d, d)
+    }
+
     /// Whether the window's chrome is set to dark: the
     /// USE_IMMERSIVE_DARK_MODE attribute, read back from DWM. This is
     /// the boolean the app CONTROLS - the one win/theme.rs sends - so
@@ -567,6 +574,27 @@ mod tests {
     /// table") and two shipped without one (#53, #54), so it is a test.
     /// Reads the files as the repo holds them, not as the binary baked
     /// them; `CARGO_MANIFEST_DIR` is the root.
+    /// Every scenario in `tests/e2e.rs` is `#[ignore]`d: a scenario
+    /// launches the real window, and a plain `cargo test` must never
+    /// do that. Three written during the modals work were not, and ran
+    /// unseen among the unit tests, until a gate's tally showed them
+    /// filtered out of the e2e step that was meant to run them.
+    #[test]
+    fn every_scenario_is_ignored() {
+        let src = include_str!("../e2e.rs");
+        let lines: Vec<&str> = src.lines().collect();
+        for (n, line) in lines.iter().enumerate() {
+            if line.trim_start() == "#[test]" {
+                let next = lines.get(n + 1).copied().unwrap_or_default();
+                assert!(
+                    next.trim_start().starts_with("#[ignore"),
+                    "tests/e2e.rs:{}: a scenario without #[ignore] - it would launch a window under plain `cargo test`",
+                    n + 1,
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_pain_cited_is_in_the_readme_table() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

@@ -32,7 +32,7 @@ use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
     PostQuitMessage, SetWindowLongPtrW, SetWindowTextW, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND,
-    WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NCCREATE,
+    WM_DESTROY, WM_DPICHANGED, WM_GETTEXT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NCCREATE,
     WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
 };
 use windows::core::HSTRING;
@@ -63,6 +63,13 @@ pub(super) struct WindowBundle {
     /// Pairs `WM_CHAR`'s UTF-16 units into chars. The floor's, not the
     /// app's: it is how Windows delivers a character, not a decision.
     pub utf16: app::Utf16Decoder,
+    /// How many `MSG_FENCE`s have been processed: the harness's fence.
+    pub fences: u64,
+    /// The harness has borrowed the title (a query's answer is sitting
+    /// in it) and has not read it yet. While set, `refresh_title` leaves
+    /// the title alone - every WM_PAINT ends in an `act`, and without
+    /// this the answer lived exactly one paint. Cleared by the read.
+    pub title_borrowed: bool,
 }
 
 /// The harness's "what are you showing?" query (tests/support/win.rs
@@ -73,6 +80,18 @@ pub(super) const MSG_QUERY_TEXT: u32 = WM_APP + 100;
 /// `wparam`?". Answered through the title as "x,y,w,h" in PHYSICAL
 /// pixels (the renderer's DIPs at its DPI), or "none".
 pub(super) const MSG_QUERY_MODAL_RECT: u32 = WM_APP + 101;
+
+/// The harness's fence. `SendMessage(WM_NULL)` is NOT a fence: a sent
+/// message is dispatched at the target's next queue poll, BEFORE the
+/// posted messages already in its queue - so a read right after a
+/// `PostMessage(WM_CHAR)` could see pre-char state, and did, one time
+/// in three. A POSTED marker is a fence: the queue is FIFO, so when the
+/// app has processed this, it has processed everything posted before
+/// it. It counts; the harness asks for the count with a SENT query
+/// (which, being sent, is answered at once) until it has moved.
+pub(super) const MSG_FENCE: u32 = WM_APP + 102;
+/// "Your fence count?" - answered through the title as a number.
+pub(super) const MSG_QUERY_FENCE: u32 = WM_APP + 103;
 
 /// The bundle pointer parked in the window, recovered per message.
 ///
@@ -188,6 +207,14 @@ unsafe fn dispatch(
 ) -> windows::core::Result<LRESULT> {
     match msg {
         WM_PAINT => on_paint(hwnd),
+        WM_GETTEXT => {
+            // The harness reads the title: the answer is delivered, and
+            // the title is the app's again.
+            bundle(hwnd).with_bundle(|b| b.title_borrowed = false);
+            // SAFETY: for a genuine WM_GETTEXT, lParam is a buffer of
+            // wParam UTF-16 units; the default procedure fills it.
+            Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
+        }
         WM_SIZE => on_size(hwnd, lparam),
         WM_DPICHANGED => {
             // SAFETY: for a genuine WM_DPICHANGED, lParam points at a RECT
@@ -227,6 +254,7 @@ unsafe fn dispatch(
             if let Some(shown) = shown {
                 // SAFETY: plain Win32 call; the HSTRING lives for the call.
                 let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(shown)) };
+                bundle(hwnd).with_bundle(|b| b.title_borrowed = true);
             }
             Ok(LRESULT(0))
         }
@@ -239,6 +267,18 @@ unsafe fn dispatch(
                 .unwrap_or_else(|| "none".to_owned());
             // SAFETY: plain Win32 call; the HSTRING lives for the call.
             let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(answer)) };
+            bundle(hwnd).with_bundle(|b| b.title_borrowed = true);
+            Ok(LRESULT(0))
+        }
+        MSG_FENCE => {
+            bundle(hwnd).with_bundle(|b| b.fences += 1);
+            Ok(LRESULT(0))
+        }
+        MSG_QUERY_FENCE => {
+            let n = bundle(hwnd).with_bundle(|b| b.fences).unwrap_or(0);
+            // SAFETY: plain Win32 call; the HSTRING lives for the call.
+            let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(n.to_string())) };
+            bundle(hwnd).with_bundle(|b| b.title_borrowed = true);
             Ok(LRESULT(0))
         }
         bridge::MSG_RHO_LINE => {
@@ -601,6 +641,10 @@ fn on_lbutton_down(hwnd: HWND, lparam: LPARAM) {
 /// The window title is a pure function of the state (`app::title_text`);
 /// this copies it out and sets it. Owned data; no borrow across the call.
 fn refresh_title(hwnd: HWND) {
+    if bundle(hwnd).with_bundle(|b| b.title_borrowed) == Some(true) {
+        // The harness's answer is in the title until it reads it.
+        return;
+    }
     let title = bundle(hwnd).read(app::title_text);
     if let Some(title) = title {
         // SAFETY: plain Win32 call; the HSTRING lives for the call.

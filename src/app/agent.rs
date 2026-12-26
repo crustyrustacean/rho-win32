@@ -492,7 +492,7 @@ impl AppState {
                 // Context asked for while loading: the reply opens it.
                 if self.context_modal_requested {
                     self.context_modal_requested = false;
-                    self.open_modal = ModalId::Context;
+                    self.open_panel(ModalId::Context);
                     self.composer.blur();
                 }
                 Effects::one(Effect::Repaint)
@@ -543,7 +543,7 @@ impl AppState {
                 }
                 self.branches = Self::branches_from_json(&result);
                 if open_manager {
-                    self.open_modal = ModalId::Branches;
+                    self.open_panel(ModalId::Branches);
                 }
                 if self.open_modal == ModalId::Branches {
                     self.select_active_branch(open_manager);
@@ -622,7 +622,7 @@ impl AppState {
                     self.push_block(ChatBlock::Info("No providers configured.".into()));
                 } else {
                     self.providers = providers;
-                    self.open_modal = ModalId::Providers;
+                    self.open_panel(ModalId::Providers);
                     self.composer.blur();
                 }
                 Effects::one(Effect::Repaint)
@@ -648,7 +648,7 @@ impl AppState {
                     self.push_block(ChatBlock::Info("No previous sessions.".into()));
                 } else {
                     self.sessions = sessions;
-                    self.open_modal = ModalId::Sessions;
+                    self.open_panel(ModalId::Sessions);
                     self.composer.blur();
                 }
                 Effects::one(Effect::Repaint)
@@ -677,7 +677,7 @@ impl AppState {
                 // An empty list still opens: the modal says "No tools
                 // registered." itself (rho-egui's behaviour).
                 self.tools = tools;
-                self.open_modal = ModalId::Tools;
+                self.open_panel(ModalId::Tools);
                 self.composer.blur();
                 Effects::one(Effect::Repaint)
             }

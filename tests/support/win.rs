@@ -43,19 +43,26 @@ pub fn pid_of(h: HWND) -> u32 {
 }
 
 pub fn text(h: HWND) -> String {
-    // SAFETY: `WM_GETTEXT` with a buffer we sized from `WM_GETTEXTLENGTH`;
-    // both are plain messages to a window of any process.
+    // ONE message. Two - GETTEXTLENGTH, then GETTEXT - let the app's
+    // loop run in between, and a title that changes across that gap
+    // (the query answer, then `refresh_title` after an effect) is read
+    // with the OTHER's length: a truncated answer, or an answer with
+    // the real title's tail. A fixed buffer, as large as a title may
+    // be, and the one call that reports what it wrote.
+    const CAP: usize = 64 * 1024;
+    // SAFETY: `WM_GETTEXT` with a buffer we own and sized; a plain
+    // message to a window of any process. The return value is the
+    // count written, never more than the buffer.
     unsafe {
-        let n = SendMessageW(h, WM_GETTEXTLENGTH, None, None).0 as usize;
-        let mut buf = vec![0u16; n + 1];
+        let mut buf = vec![0u16; CAP];
         let got = SendMessageW(
             h,
             WM_GETTEXT,
-            Some(WPARAM(buf.len())),
+            Some(WPARAM(CAP)),
             Some(LPARAM(buf.as_mut_ptr() as isize)),
         )
         .0 as usize;
-        String::from_utf16_lossy(&buf[..got.min(n)])
+        String::from_utf16_lossy(&buf[..got.min(CAP - 1)])
     }
 }
 
@@ -134,14 +141,41 @@ pub fn query_text(h: HWND) -> String {
     text(h)
 }
 
-/// Block until the app has processed every message queued before this
-/// call. `SendMessage(WM_NULL)` is synchronous: it returns only after
-/// the target's message loop has handled everything ahead of it. The
-/// harness's one "wait for time" that is not a sleep - it is a fence.
-pub fn fence(h: HWND) {
-    // SAFETY: WM_NULL is a no-op message; the call is defined for any HWND.
+/// The marker the harness POSTS to fence, and the query it SENDS to
+/// ask for the count. WM_APP + 102 / 103, the floor's arms.
+pub const MSG_FENCE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 102;
+pub const MSG_QUERY_FENCE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 103;
+
+/// The app's fence count, read now: a SENT query, answered at once.
+fn fence_count(h: HWND) -> u64 {
+    // SAFETY: messages in the app's own range to a window of any
+    // process; the arm sets the title and returns 0.
     unsafe {
-        let _ = SendMessageW(h, WM_NULL, None, None);
+        let _ = SendMessageW(h, MSG_QUERY_FENCE, None, None);
+    }
+    text(h).trim().parse().unwrap_or(0)
+}
+
+/// Block until the app has processed every message queued before this
+/// call. NOT `SendMessage(WM_NULL)`: a SENT message is dispatched at
+/// the target's next queue poll, BEFORE the posted messages already in
+/// its queue - so it fenced nothing that was posted, and a read right
+/// after a posted key saw pre-key state one time in three. A POSTED
+/// marker is a fence: the queue is FIFO, so once the app has processed
+/// it, it has processed everything posted before it. The count it
+/// bumps is read with a sent query, which IS answered at once.
+pub fn fence(h: HWND) {
+    let before = fence_count(h);
+    post(h, MSG_FENCE, 0, 0);
+    // The sent query below is answered at the next poll, and the posted
+    // marker ahead of it in the queue may or may not have been
+    // dequeued yet - so ask until the count moves.
+    for _ in 0..10_000 {
+        if fence_count(h) > before {
+            return;
+        }
+        // Let the app's thread run.
+        std::thread::yield_now();
     }
 }
 

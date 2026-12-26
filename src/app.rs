@@ -327,8 +327,14 @@ pub struct AppState {
     /// roster rules depend on: a background refresh must not eat a draft).
     pub branch_selected: Option<String>,
     pub branch_name_input: String,
-    /// Which modal panel is open, if any.
+    /// Which modal panel is open, if any. Set through `open_panel` /
+    /// `close_panel`, which keep `modal_sel` in step.
     pub open_modal: agent::ModalId,
+    /// The keyboard cursor in the open panel: a row index into
+    /// `modal_rows`, on a clickable row (a button or an input). Tab and
+    /// Shift+Tab move it; Enter or Space press it. None when no panel is
+    /// open, and until the first Tab after one opens.
+    pub modal_sel: Option<usize>,
     /// The model picker's filter, as typed. Cleared when the picker opens.
     pub model_filter: String,
     /// Context was asked for while the figures were still loading: the
@@ -377,6 +383,7 @@ impl Default for AppState {
             branch_selected: None,
             branch_name_input: String::new(),
             open_modal: agent::ModalId::None,
+            modal_sel: None,
             model_filter: String::new(),
             context_modal_requested: false,
             scroll: layout::Scroll::default(),
@@ -576,6 +583,11 @@ pub fn visible_text(s: &AppState) -> String {
                 layout::Row::Input { draft, .. } => lines.push(format!("[{draft}]")),
             }
         }
+        // The keyboard cursor's row, when one is selected - what the
+        // frame marks.
+        if let Some(i) = s.modal_sel {
+            lines.push(format!("@modal-sel {i}"));
+        }
     }
     lines.extend(status_text(s));
     // The scroll, as the app's own account of it: the harness cannot
@@ -721,14 +733,13 @@ pub fn handle_key(s: &mut AppState, event: KeyEvent) -> Effects {
     // The composer gates on its own focus (every method checks): the
     // approval redirect box owns Enter while it is open, and a modal
     // owns everything while IT is open. One gate, in one place.
+    // A panel owns the keyboard while it is open: everything below the
+    // composer's is the panel's, and the composer's gate is that this
+    // branch returns first.
+    if s.open_modal != agent::ModalId::None {
+        return handle_modal_key(s, event);
+    }
     match event.key {
-        // Escape closes whatever is open, and the composer takes the
-        // keyboard back (lock_focus). With nothing open it is nobody's.
-        Escape if s.open_modal != agent::ModalId::None => {
-            s.open_modal = agent::ModalId::None;
-            s.composer.refocus();
-            Effects::one(Effect::Repaint)
-        }
         Backspace => {
             if event.modifiers.ctrl {
                 s.composer.backspace_word();
@@ -750,6 +761,69 @@ pub fn handle_key(s: &mut AppState, event: KeyEvent) -> Effects {
                 Some(text) => s.submit_message(&text),
                 None => Effects::one(Effect::Repaint),
             }
+        }
+        _ => Effects::none(),
+    }
+}
+
+/// A key with a panel open - egui's defaults, as the app decides them:
+/// Tab and Shift+Tab walk the clickable rows (buttons and inputs) and
+/// wrap; Enter or Space press the selected button (an input does not
+/// submit); Backspace edits the panel's input; Escape closes. Nothing
+/// here reaches the composer.
+pub fn handle_modal_key(s: &mut AppState, event: KeyEvent) -> Effects {
+    use Key::*;
+    let rows = layout::modal_rows(s).1;
+    let clickable: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !matches!(r, layout::Row::Text(..)))
+        .map(|(i, _)| i)
+        .collect();
+    match event.key {
+        Escape => {
+            s.close_panel();
+            Effects::one(Effect::Repaint)
+        }
+        Tab => {
+            if clickable.is_empty() {
+                return Effects::none();
+            }
+            let pos = s
+                .modal_sel
+                .and_then(|cur| clickable.iter().position(|&i| i == cur));
+            let next = match (pos, event.modifiers.shift) {
+                (None, false) => 0,
+                (None, true) => clickable.len() - 1,
+                (Some(p), false) => (p + 1) % clickable.len(),
+                (Some(p), true) => (p + clickable.len() - 1) % clickable.len(),
+            };
+            s.modal_sel = Some(clickable[next]);
+            Effects::one(Effect::Repaint)
+        }
+        Enter | Space => match s.modal_sel.and_then(|i| rows.get(i)) {
+            Some(layout::Row::Button { action, .. }) => {
+                let action = action.clone();
+                handle_action(s, action)
+            }
+            // An input, or a row that is gone (the list changed since
+            // the cursor was set): nothing.
+            _ => Effects::none(),
+        },
+        Backspace => {
+            let Some(action) = rows.iter().find_map(|r| match r {
+                layout::Row::Input { action, .. } => Some(action.clone()),
+                _ => None,
+            }) else {
+                return Effects::none();
+            };
+            let field = match action {
+                layout::Action::ModelFilter => &mut s.model_filter,
+                layout::Action::BranchName => &mut s.branch_name_input,
+                _ => return Effects::none(),
+            };
+            field.pop();
+            Effects::one(Effect::Repaint)
         }
         _ => Effects::none(),
     }
@@ -914,29 +988,29 @@ pub fn handle_action(s: &mut AppState, action: layout::Action) -> Effects {
     use layout::Action::*;
     match action {
         SetModel(qualified) => {
-            s.open_modal = agent::ModalId::None;
+            s.open_panel(agent::ModalId::None);
             s.composer.refocus();
             // rho's setModel takes ONE field: the provider-qualified id,
             // "provider:model", sent whole (rho-protocol SetModelParams).
             Effects::one(s.send(rpc::RequestKind::SetModel { model: qualified }))
         }
         ResumeSession(path) => {
-            s.open_modal = agent::ModalId::None;
+            s.open_panel(agent::ModalId::None);
             s.composer.refocus();
             Effects::one(s.send(rpc::RequestKind::ResumeSession { path }))
         }
         Compact => {
-            s.open_modal = agent::ModalId::None;
+            s.open_panel(agent::ModalId::None);
             s.composer.refocus();
             Effects::one(s.send(rpc::RequestKind::Compact))
         }
         Clear => {
-            s.open_modal = agent::ModalId::None;
+            s.open_panel(agent::ModalId::None);
             s.composer.refocus();
             Effects::one(s.send(rpc::RequestKind::Clear))
         }
         NewSession => {
-            s.open_modal = agent::ModalId::None;
+            s.open_panel(agent::ModalId::None);
             s.composer.refocus();
             Effects::one(s.send(rpc::RequestKind::NewSession))
         }
@@ -947,7 +1021,7 @@ pub fn handle_action(s: &mut AppState, action: layout::Action) -> Effects {
             None => Effects::none(),
         },
         CloseModal => {
-            s.open_modal = agent::ModalId::None;
+            s.open_panel(agent::ModalId::None);
             s.composer.refocus();
             Effects::one(Effect::Repaint)
         }
@@ -978,7 +1052,7 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
         Command::Exit => Effects::none(),
         Command::ChooseModel => {
             s.model_filter.clear();
-            s.open_modal = agent::ModalId::Models;
+            s.open_panel(agent::ModalId::Models);
             s.composer.blur();
             Effects::one(s.send(rpc::RequestKind::ListModels))
         }
@@ -988,7 +1062,7 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
         Command::Branches => s.request_roster(true),
         Command::Stats => {
             let e = s.refresh_stats();
-            s.open_modal = agent::ModalId::Stats;
+            s.open_panel(agent::ModalId::Stats);
             s.composer.blur();
             e
         }
@@ -998,13 +1072,13 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
                 s.context_modal_requested = true;
                 s.refresh_stats()
             } else {
-                s.open_modal = agent::ModalId::Context;
+                s.open_panel(agent::ModalId::Context);
                 s.composer.blur();
                 Effects::one(Effect::Repaint)
             }
         }
         Command::Help => {
-            s.open_modal = agent::ModalId::Help;
+            s.open_panel(agent::ModalId::Help);
             s.composer.blur();
             Effects::one(Effect::Repaint)
         }
@@ -1047,9 +1121,42 @@ impl AppState {
     /// Text the user typed or pasted, into the composer - which
     /// ignores it when it does not have the keyboard (a modal or the
     /// approval redirect box is up). One repaint for the batch.
+    /// Opens a panel: the one door every open goes through, so the
+    /// keyboard cursor starts clean each time.
+    pub fn open_panel(&mut self, id: agent::ModalId) {
+        self.open_modal = id;
+        self.modal_sel = None;
+    }
+
+    /// Closes the panel, if one is open, and hands the keyboard back to
+    /// the composer. The one door every close goes through.
+    pub fn close_panel(&mut self) {
+        self.open_modal = agent::ModalId::None;
+        self.modal_sel = None;
+        self.composer.refocus();
+    }
+
     pub fn handle_char(&mut self, text: &str) -> Effects {
+        // A panel's input owns the keyboard while the panel is open;
+        // the composer is blurred (and would refuse anyway).
+        if self.open_modal != agent::ModalId::None {
+            return self.handle_modal_char(text);
+        }
         self.composer.insert(text);
         Effects::one(Effect::Repaint)
+    }
+
+    /// Typed text with a panel open: into its input, if it has one. A
+    /// panel without an input drops the text - it is not the composer's.
+    fn handle_modal_char(&mut self, text: &str) -> Effects {
+        let action = match layout::modal_rows(self).1.iter().find_map(|r| match r {
+            layout::Row::Input { action, .. } => Some(action.clone()),
+            _ => None,
+        }) {
+            Some(a) => a,
+            None => return Effects::none(),
+        };
+        handle_modal_input(self, action, text)
     }
 
     /// Decide to send a request: assign its id, remember the kind if an
