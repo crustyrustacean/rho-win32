@@ -474,11 +474,32 @@ pub fn status_text(_s: &AppState) -> Vec<String> {
     vec!["Starting…".to_owned()]
 }
 
+/// The transcript as one text per row, in draw order: the single source
+/// both the frame and [`visible_text`] are built from. A button reads as
+/// `[label]`, an input as `> draft`, so the harness can tell them from
+/// text without a font.
+pub fn transcript_lines(s: &AppState) -> Vec<String> {
+    s.transcript
+        .blocks()
+        .iter()
+        .enumerate()
+        .flat_map(|(i, block)| {
+            layout::block_rows(i, block, s.redirect_texts.get(&i).map(String::as_str)).1
+        })
+        .map(|row| match row {
+            layout::Row::Text(t, _) => t,
+            layout::Row::Button { label, .. } => format!("[{label}]"),
+            layout::Row::Input { draft, .. } => format!("> {draft}"),
+        })
+        .collect()
+}
+
 /// Everything the window is showing, as one text - the harness's answer
 /// to "what are you showing?" (MSG_QUERY_TEXT). Built from the same
 /// functions the frame is, so what it says is what is drawn.
 pub fn visible_text(s: &AppState) -> String {
     let mut lines = vec![title_text(s), header_text(s)];
+    lines.extend(transcript_lines(s));
     lines.extend(status_text(s));
     lines.join(
         "
@@ -665,6 +686,54 @@ impl AppState {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_text_is_the_transcript_in_order_then_the_chrome() {
+        let mut s = AppState::default();
+        s.transcript.push(block::ChatBlock::User("hello".into()));
+        s.transcript.push(block::ChatBlock::Response {
+            text: "hi there".into(),
+            expanded: false,
+        });
+        s.transcript
+            .push(block::ChatBlock::Info("✓ compacted".into()));
+        let text = visible_text(&s);
+        let body = text.lines().skip(2).collect::<Vec<_>>().join(
+            "
+",
+        );
+        assert_eq!(
+            body,
+            "hello
+hi there
+✓ compacted
+Starting…",
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn visible_text_names_a_pending_approval_with_its_buttons_and_its_draft() {
+        let mut s = AppState::default();
+        s.handle_event(rpc::RhoEvent::ApprovalRequest {
+            tool: "bash".into(),
+            arguments: "ls".into(),
+            risk: "high".into(),
+        });
+        s.redirect_texts.insert(0, "use tabs".into());
+        let lines = transcript_lines(&s);
+        // Buttons and the input are told from text by their punctuation,
+        // so the punctuation is what the test pins.
+        assert_eq!(
+            lines,
+            vec![
+                "bash ls (high)".to_owned(),
+                "[Approve]".to_owned(),
+                "[Deny]".to_owned(),
+                "> use tabs".to_owned(),
+            ]
+        );
+    }
 
     #[test]
     fn settings_change_repaints_only_when_the_palette_moves() {
