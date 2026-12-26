@@ -3,6 +3,9 @@
 //! blank draft never reaches rho.
 
 use super::agent::Composer;
+use super::*;
+use crate::app::block::ChatBlock;
+use crate::app::rpc::{RequestKind, RhoEvent};
 
 fn focused_with(text: &str) -> Composer {
     Composer {
@@ -64,21 +67,22 @@ fn ctrl_backspace_cuts_the_word_and_the_space_before_the_caret() {
     c.backspace_word();
     assert_eq!(c.text, "fix ");
     assert_eq!(c.caret, 4);
-    // With nothing but space before the caret, just the space goes.
+    // Only space before the caret: all of it goes, and the word with it.
     let mut d = focused_with("word   ");
     d.backspace_word();
-    assert_eq!(d.text, "word  ", "one space: a unit, not 'to the word'");
-    assert_eq!(d.caret, 6);
-    d.backspace_word();
-    assert_eq!(d.text, "word ");
-    d.backspace_word();
-    assert_eq!(
-        d.text, "",
-        "then the space and the word together, as Ctrl+Backspace does"
-    );
+    assert_eq!(d.text, "", "space+word together, as Ctrl+Backspace does");
     assert_eq!(d.caret, 0);
     d.backspace_word();
     assert_eq!(d.text, "", "nothing left: a no-op");
+    // The common case: a word right at the caret, no trailing space.
+    let mut e = focused_with("hello world");
+    e.backspace_word();
+    assert_eq!(e.text, "hello ");
+    assert_eq!(e.caret, 6);
+    // A word at the very start.
+    let mut f = focused_with("word");
+    f.backspace_word();
+    assert_eq!(f.text, "");
 }
 
 #[test]
@@ -154,4 +158,148 @@ fn the_composer_starts_focused() {
         Composer::default().focused,
         "lock_focus: the first keystroke is the composer's"
     );
+}
+
+// ---- the floor's keys, as the app decides them ---------------------------
+
+fn key(key: Key) -> KeyEvent {
+    KeyEvent {
+        key,
+        modifiers: Modifiers {
+            ctrl: false,
+            shift: false,
+            alt: false,
+        },
+        repeat: false,
+    }
+}
+
+fn key_with(k: Key, ctrl: bool, shift: bool) -> KeyEvent {
+    KeyEvent {
+        modifiers: Modifiers {
+            ctrl,
+            shift,
+            alt: false,
+        },
+        ..key(k)
+    }
+}
+
+/// Every request the effects send, in order.
+fn sent(effects: &Effects) -> Vec<&RequestKind> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Send(r) => Some(&r.kind),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A fresh app with a draft typed, as the floor would deliver it.
+fn drafted(text: &str) -> AppState {
+    let mut app = AppState::default();
+    app.handle_char(text);
+    app
+}
+
+#[test]
+fn typed_text_reaches_the_composer() {
+    let mut app = AppState::default();
+    let e = app.handle_char("hel");
+    app.handle_char("lo");
+    assert_eq!(app.composer.text, "hello");
+    assert!(e.requests_repaint(), "typing repaints");
+}
+
+#[test]
+fn backspace_key_reaches_the_composer() {
+    let mut app = drafted("hello world");
+    let e = handle_key(&mut app, key(Key::Backspace));
+    assert!(sent(&e).is_empty(), "a backspace sends nothing");
+    assert_eq!(app.composer.text, "hello worl");
+    // Ctrl: the word before the caret.
+    handle_key(&mut app, key_with(Key::Backspace, true, false));
+    assert_eq!(app.composer.text, "hello ");
+}
+
+#[test]
+fn enter_submits_the_draft_as_a_prompt() {
+    let mut app = drafted("fix the bug");
+    let e = handle_key(&mut app, key(Key::Enter));
+    assert_eq!(
+        sent(&e),
+        vec![&RequestKind::Prompt {
+            message: "fix the bug".into(),
+            steer: false,
+        }],
+        "Enter sends the prompt, unsteered while idle"
+    );
+    assert_eq!(app.composer.text, "", "and empties the box");
+    assert!(
+        app.transcript
+            .blocks()
+            .iter()
+            .any(|b| matches!(b, ChatBlock::User(t) if t == "fix the bug")),
+        "the user's line is in the transcript"
+    );
+    // An empty draft: Enter sends nothing.
+    let e = handle_key(&mut app, key(Key::Enter));
+    assert!(sent(&e).is_empty());
+}
+
+#[test]
+fn shift_enter_is_a_newline_not_a_submit() {
+    let mut app = drafted("line one");
+    let e = handle_key(&mut app, key_with(Key::Enter, false, true));
+    assert!(sent(&e).is_empty(), "Shift+Enter never sends");
+    assert_eq!(
+        app.composer.text,
+        "line one
+"
+    );
+}
+
+#[test]
+fn enter_while_busy_is_a_steer() {
+    let mut app = AppState::default();
+    app.handle_event(RhoEvent::AgentStart);
+    assert!(app.busy);
+    app.handle_char("use tabs");
+    let e = handle_key(&mut app, key(Key::Enter));
+    assert_eq!(
+        sent(&e),
+        vec![&RequestKind::Prompt {
+            message: "use tabs".into(),
+            steer: true,
+        }],
+        "while the agent runs, Enter steers"
+    );
+}
+
+#[test]
+fn a_blurred_composer_ignores_keys() {
+    // The redirect box owns the keyboard: neither text nor Enter is
+    // the composer's.
+    let mut app = AppState::default();
+    app.composer.blur();
+    app.handle_char("hello");
+    let e = handle_key(&mut app, key(Key::Enter));
+    assert!(sent(&e).is_empty());
+    assert_eq!(
+        app.composer.text, "",
+        "the keystrokes were not ours to take"
+    );
+}
+
+#[test]
+fn a_held_enter_does_not_double_submit() {
+    // Holding Enter fires WM_KEYDOWN repeatedly; one prompt, not a stream
+    // - the box is empty after the first, so there is nothing to send.
+    let mut app = drafted("go");
+    handle_key(&mut app, key(Key::Enter));
+    let mut again = key(Key::Enter);
+    again.repeat = true;
+    let effects = handle_key(&mut app, again);
+    assert!(sent(&effects).is_empty(), "the repeat found an empty box");
 }

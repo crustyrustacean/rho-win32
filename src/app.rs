@@ -283,6 +283,9 @@ pub struct AppState {
     pub models: Vec<(String, String)>,
     /// Whether the agent is running a turn.
     pub busy: bool,
+    /// The composer: the draft being typed, and whether the keyboard
+    /// is its. Fed by [`handle_char`] and [`handle_key`].
+    pub composer: agent::Composer,
     /// rho's last `state/change`, for the working badge ("running",
     /// "steered", "aborting").
     pub working_state: String,
@@ -332,6 +335,7 @@ impl Default for AppState {
             current_cwd: String::new(),
             models: Vec::new(),
             busy: false,
+            composer: agent::Composer::default(),
             working_state: String::new(),
             steer_count: 0,
             working_start: None,
@@ -627,8 +631,36 @@ pub fn handle_wheel(s: &mut AppState, delta: f32) -> Effects {
 }
 
 /// A key press. Nothing in the scaffold reads keys.
-pub fn handle_key(_s: &mut AppState, _event: KeyEvent) -> Effects {
-    Effects::none()
+pub fn handle_key(s: &mut AppState, event: KeyEvent) -> Effects {
+    use Key::*;
+    // The composer gates on its own focus (every method checks): the
+    // approval redirect box owns Enter while it is open, and a modal
+    // owns everything while IT is open. One gate, in one place.
+    match event.key {
+        Backspace => {
+            if event.modifiers.ctrl {
+                s.composer.backspace_word();
+            } else {
+                s.composer.backspace();
+            }
+            Effects::one(Effect::Repaint)
+        }
+        Enter => {
+            if event.modifiers.shift {
+                s.composer.newline();
+                return Effects::one(Effect::Repaint);
+            }
+            // Auto-repeat on a submit is harmless by construction: the
+            // box is empty after the first, and an empty draft never
+            // submits. Letting the repeat through is what makes that a
+            // tested property rather than a hope.
+            match s.composer.submit() {
+                Some(text) => s.submit_message(&text),
+                None => Effects::one(Effect::Repaint),
+            }
+        }
+        _ => Effects::none(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -732,6 +764,14 @@ pub fn handle_closed(s: &mut AppState) -> Effects {
 }
 
 impl AppState {
+    /// Text the user typed or pasted, into the composer - which
+    /// ignores it when it does not have the keyboard (a modal or the
+    /// approval redirect box is up). One repaint for the batch.
+    pub fn handle_char(&mut self, text: &str) -> Effects {
+        self.composer.insert(text);
+        Effects::one(Effect::Repaint)
+    }
+
     /// Decide to send a request: assign its id, remember the kind if an
     /// answer will come back, build the line. The floor only writes it.
     pub fn send(&mut self, kind: rpc::RequestKind) -> Effect {

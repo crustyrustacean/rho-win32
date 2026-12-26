@@ -792,18 +792,20 @@ impl Composer {
         // Walk back over the space, then over the word, one char at a
         // time: `trim_end` would hand back the word's last char, not its
         // start, and cut a single letter.
+        // Two phases: skip the whitespace before the caret, then the
+        // word. A word char right at the caret (the common case) must
+        // begin phase two, not end the walk.
         let mut start = c;
-        let before = &self.text[..c];
-        for (i, ch) in before.char_indices().rev() {
-            if start == c && ch.is_whitespace() {
-                start = i;
-                continue;
+        let mut in_word = false;
+        for (i, ch) in self.text[..c].char_indices().rev() {
+            if ch.is_whitespace() {
+                if in_word {
+                    break;
+                }
+            } else {
+                in_word = true;
             }
-            if start < c && !ch.is_whitespace() {
-                start = i;
-                continue;
-            }
-            break;
+            start = i;
         }
         self.text.drain(start..c);
         self.caret = start;
