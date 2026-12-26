@@ -1,0 +1,583 @@
+// src/app.rs
+//
+// Sub-system: the app. What the program IS, as opposed to how it is drawn or
+// driven: the state and the rules for changing it. It cannot name a Win32
+// type (the next line forbids it), so all of it runs in `cargo test` with no
+// window - the reason for the layer.
+//
+// Public API, in full (the scaffold's; the chat state machine extends it):
+//
+// - [`AppState`]     the state; the window is a pure function of it
+// - [`Effect`], [`Effects`]   what a handler asks the floor to do
+// - [`Rgba`], [`Theme`], [`LIGHT`], [`DARK`], [`HIGH_CONTRAST`]  a palette, as data
+// - [`ThemeChoice`], [`theme_for`], [`wants_dark_chrome`]  the theming contract
+// - [`handle_resize`], [`handle_dpi_changed`], [`handle_settings_changed`]
+// - [`title_text`], [`header_text`], [`status_text`]  the words the window shows
+// - [`Notice`], [`Severity`], [`Incident`], [`describe`]  errors, as data
+//
+// Contract for every handler: take `&mut AppState`, return an `Effects` -
+// what should happen, never how. `src/win/` decides how.
+//
+// To add state: a field on [`AppState`], a rule as a function here with a
+// test, and if it must reach the screen, a field on `Frame` (win/d2d.rs)
+// drawn in win/d2d.rs. Nothing else changes.
+
+#![forbid(unsafe_code)]
+
+/// The app's name, from `Cargo.toml` at compile time.
+pub const APP_NAME: &str = env!("CARGO_PKG_NAME");
+
+// ---------------------------------------------------------------------------
+// Theming
+//
+// Lifted whole from win32-boilerplate: the palette is data, the floor
+// probes the user's settings and reports plain data back, and the app
+// decides what the settings mean.
+// ---------------------------------------------------------------------------
+
+/// A color: red, green, blue, alpha, 0-255 each.
+///
+/// Not a Win32 type on purpose. GDI's COLORREF was BGR with no note in the
+/// type ([PAIN] #5); this one is RGBA, documented, and `Eq`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
+
+/// A named palette: every color the window draws with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Theme {
+    /// The window's background, the "paper".
+    pub paper: Rgba,
+    /// Text drawn on the paper.
+    pub ink: Rgba,
+    /// The header strip's background.
+    pub header: Rgba,
+    /// Text drawn on the header strip.
+    pub header_text: Rgba,
+    /// The accent: a streaming cursor, a selected row.
+    pub marker: Rgba,
+}
+
+/// The classic Windows light palette.
+pub const LIGHT: Theme = Theme {
+    paper: Rgba(240, 240, 240, 255),
+    ink: Rgba(16, 16, 16, 255),
+    header: Rgba(33, 160, 232, 255),
+    header_text: Rgba(255, 255, 255, 255),
+    marker: Rgba(255, 215, 0, 255),
+};
+
+/// The dark palette, for the user's `AppsUseLightTheme = 0`.
+pub const DARK: Theme = Theme {
+    paper: Rgba(32, 32, 32, 255),
+    ink: Rgba(240, 240, 240, 255),
+    header: Rgba(20, 70, 120, 255),
+    header_text: Rgba(240, 240, 240, 255),
+    marker: Rgba(255, 215, 0, 255),
+};
+
+/// The High Contrast palette of LAST RESORT.
+pub const HIGH_CONTRAST: Theme = Theme {
+    paper: Rgba(0, 0, 0, 255),
+    ink: Rgba(255, 255, 255, 255),
+    header: Rgba(0, 0, 255, 255),
+    header_text: Rgba(255, 255, 255, 255),
+    marker: Rgba(255, 255, 0, 255),
+};
+
+/// What the floor learned from the user's settings. Plain data: `app`
+/// cannot name the registry, and the floor cannot decide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemeChoice {
+    /// The user asked for dark apps (registry `AppsUseLightTheme = 0`).
+    pub dark: bool,
+    /// High Contrast mode is on (`SPI_GETHIGHCONTRAST`).
+    pub high_contrast: bool,
+    /// In High Contrast: the user's own system colors (`GetSysColor`),
+    /// as a palette. `None` otherwise, or if the floor could not read
+    /// them - then the fallback is ours.
+    pub system: Option<Theme>,
+}
+
+impl ThemeChoice {
+    /// Light, no High Contrast, no system palette.
+    pub const LIGHT: ThemeChoice = ThemeChoice {
+        dark: false,
+        high_contrast: false,
+        system: None,
+    };
+
+    /// Dark, no High Contrast, no system palette.
+    pub const DARK: ThemeChoice = ThemeChoice {
+        dark: true,
+        high_contrast: false,
+        system: None,
+    };
+}
+
+/// The palette for a [`ThemeChoice`]. High Contrast wins: accessibility
+/// beats preference. And in High Contrast the colors are the USER's, not
+/// ours - so `system` is used when the floor could read it, and
+/// [`HIGH_CONTRAST`] is only the fallback.
+pub fn theme_for(choice: ThemeChoice) -> Theme {
+    if choice.high_contrast {
+        choice.system.unwrap_or(HIGH_CONTRAST)
+    } else if choice.dark {
+        DARK
+    } else {
+        LIGHT
+    }
+}
+
+/// Rec.709 luma of a color, 0.0-1.0.
+fn luma(c: Rgba) -> f32 {
+    (0.2126 * c.0 as f32 + 0.7152 * c.1 as f32 + 0.0722 * c.2 as f32) / 255.0
+}
+
+/// Whether this palette calls for dark window chrome (title bar). A
+/// property of the PALETTE, decided here - "dark paper is a dark app".
+pub fn wants_dark_chrome(theme: Theme) -> bool {
+    luma(theme.paper) < 0.5
+}
+
+// ---------------------------------------------------------------------------
+// Notices
+// ---------------------------------------------------------------------------
+
+/// How serious a [`Notice`] is. The app picks the severity; the floor
+/// picks the icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+    Question,
+    Info,
+}
+
+/// A message for the user, as data: everything the floor needs to show a
+/// dialog, and nothing that names a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub message: String,
+    pub severity: Severity,
+    pub question: Option<Question>,
+}
+
+/// A question's shape, as the app specifies it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Question {
+    YesNo,
+    YesNoCancel,
+}
+
+impl Notice {
+    /// An error, which only acknowledges.
+    pub fn error(title: &str, message: String) -> Self {
+        Self {
+            title: title.to_owned(),
+            message,
+            severity: Severity::Error,
+            question: None,
+        }
+    }
+
+    /// Information, which only acknowledges.
+    pub fn info(title: &str, message: String) -> Self {
+        Self {
+            title: title.to_owned(),
+            message,
+            severity: Severity::Info,
+            question: None,
+        }
+    }
+}
+
+/// What went wrong, in the app's vocabulary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Incident {
+    /// The rho subprocess could not be started.
+    SpawnFailed {
+        /// The program that was tried (`RHO_PATH`, or `rho`).
+        program: String,
+        /// What the OS said, in plain words.
+        reason: String,
+    },
+}
+
+/// Words an incident for the user. Pure: same incident, same message.
+pub fn describe(incident: &Incident) -> Notice {
+    match incident {
+        Incident::SpawnFailed { program, reason } => Notice::error(
+            "Start rho",
+            format!(
+                "Could not start {program}: {reason}.\n\n\
+                 Put rho on your PATH, or set RHO_PATH to the rho executable."
+            ),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State and effects
+// ---------------------------------------------------------------------------
+
+/// The state of the app. The window is a pure function of this: `WM_PAINT`
+/// renders from it and nothing else.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppState {
+    /// Client size in pixels, kept current on resize.
+    pub size: (u32, u32),
+    /// The palette the window is drawn with.
+    pub theme: Theme,
+    /// The window's current DPI (96 = 100%).
+    pub dpi: u32,
+    /// The app's account of the rho subprocess.
+    pub connection: Connection,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            size: (0, 0),
+            theme: LIGHT,
+            dpi: 96,
+            connection: Connection::Starting,
+        }
+    }
+}
+
+/// What a handler asks the floor to do: an intention, not an action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    /// Repaint.
+    Repaint,
+    /// Show a notice to the user. Owned data ([PAIN] #21: the box pumps
+    /// messages, so nothing may be borrowed across it).
+    Report(Notice),
+}
+
+/// A handler's whole answer: zero or more [`Effect`]s, in execution order.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Effects(Vec<Effect>);
+
+impl Effects {
+    pub fn none() -> Self {
+        Self(Vec::new())
+    }
+
+    pub fn one(effect: Effect) -> Self {
+        Self(vec![effect])
+    }
+
+    pub fn many(effects: impl IntoIterator<Item = Effect>) -> Self {
+        Self(effects.into_iter().collect())
+    }
+
+    pub fn push(&mut self, effect: Effect) {
+        self.0.push(effect);
+    }
+
+    pub fn extend(&mut self, effects: impl IntoIterator<Item = Effect>) {
+        self.0.extend(effects);
+    }
+
+    pub fn as_slice(&self) -> &[Effect] {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn requests_repaint(&self) -> bool {
+        self.0.contains(&Effect::Repaint)
+    }
+}
+
+impl IntoIterator for Effects {
+    type Item = Effect;
+    type IntoIter = std::vec::IntoIter<Effect>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Effects {
+    type Item = &'a Effect;
+    type IntoIter = std::slice::Iter<'a, Effect>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+/// The window was resized to `width` x `height` pixels.
+pub fn handle_resize(s: &mut AppState, width: u32, height: u32) -> Effects {
+    s.size = (width, height);
+    // The window class repaints on resize (CS_HREDRAW | CS_VREDRAW).
+    Effects::none()
+}
+
+/// The DPI changed (WM_DPICHANGED).
+pub fn handle_dpi_changed(s: &mut AppState, dpi: u32) -> Effects {
+    s.dpi = dpi;
+    Effects::one(Effect::Repaint)
+}
+
+/// The user changed a system setting. Repaint only if the palette moved.
+pub fn handle_settings_changed(s: &mut AppState, choice: ThemeChoice) -> Effects {
+    let theme = theme_for(choice);
+    if theme == s.theme {
+        Effects::none()
+    } else {
+        s.theme = theme;
+        Effects::one(Effect::Repaint)
+    }
+}
+
+/// The window title: what the taskbar and Alt+Tab show. The app's own
+/// account of its connection, so it changes the moment the first `act`
+/// runs - which is what the harness reads as "painted from state"
+/// (the bootstrap caption is `APP_NAME` alone).
+pub fn title_text(s: &AppState) -> String {
+    match &s.connection {
+        Connection::Starting => format!("{APP_NAME} — Connecting…"),
+        Connection::SpawnFailed => format!("{APP_NAME} — rho not started"),
+    }
+}
+
+/// The app's account of the rho subprocess. `Ready` arrives as a
+/// protocol event (app/rpc.rs) and lands with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connection {
+    /// Spawned (or spawning); rho has not said `ready` yet.
+    Starting,
+    /// rho could not be started; a Notice said so.
+    SpawnFailed,
+}
+
+/// The header strip's text.
+pub fn header_text(_s: &AppState) -> String {
+    "rho — Rust programming assistant".to_owned()
+}
+
+/// The status bar's panes, left to right.
+pub fn status_text(_s: &AppState) -> Vec<String> {
+    vec!["Starting…".to_owned()]
+}
+
+/// Everything the window is showing, as one text - the harness's answer
+/// to "what are you showing?" (MSG_QUERY_TEXT). Built from the same
+/// functions the frame is, so what it says is what is drawn.
+pub fn visible_text(s: &AppState) -> String {
+    let mut lines = vec![title_text(s), header_text(s)];
+    lines.extend(status_text(s));
+    lines.join(
+        "
+",
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Input vocabulary
+// ---------------------------------------------------------------------------
+
+/// A position in the window's client area, in DIPs (1/96 inch). The floor
+/// hands these over already converted from the pixels Win32 reports.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Which modifier keys were down at the moment of an input event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+impl Modifiers {
+    pub const NONE: Self = Self {
+        ctrl: false,
+        shift: false,
+        alt: false,
+    };
+}
+
+/// A key, as far as an app needs to name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Escape,
+    Enter,
+    Backspace,
+    Delete,
+    Tab,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    Space,
+    Other(u16),
+}
+
+/// A key event: which key, which modifiers, and whether this is the
+/// auto-repeat of a held key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyEvent {
+    pub key: Key,
+    pub modifiers: Modifiers,
+    pub repeat: bool,
+}
+
+/// A key press. Nothing in the scaffold reads keys.
+pub fn handle_key(_s: &mut AppState, _event: KeyEvent) -> Effects {
+    Effects::none()
+}
+
+// ---------------------------------------------------------------------------
+// The menu, as data
+// ---------------------------------------------------------------------------
+
+/// What the user asked the app to do, by menu item or accelerator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    /// Close the window, which ends the message loop.
+    Exit,
+}
+
+impl Command {
+    /// Every command, for a harness that mints ids by round trip.
+    pub const ALL: &[Command] = &[Command::Exit];
+}
+
+/// A shortcut key with modifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shortcut {
+    pub key: char,
+    pub ctrl: bool,
+    pub shift: bool,
+}
+
+/// One line of a menu.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MenuItem {
+    pub label: &'static str,
+    pub shortcut: Option<Shortcut>,
+    pub command: Command,
+}
+
+/// One top-level menu: a name on the bar, and its items.
+pub struct Menu {
+    pub name: &'static str,
+    pub items: &'static [MenuItem],
+}
+
+/// The menu bar, as data. Ids are not written here: the floor numbers the
+/// items by position across all menus, flattened in order (`command`
+/// inverts that), so adding an item is data and nothing else moves.
+pub const MENUS: &[Menu] = &[Menu {
+    name: "File",
+    items: &[MenuItem {
+        label: "Exit",
+        shortcut: None,
+        command: Command::Exit,
+    }],
+}];
+
+/// Every item on the bar, in id order (ids are this index plus one).
+pub fn menu_items() -> impl Iterator<Item = &'static MenuItem> {
+    MENUS.iter().flat_map(|m| m.items.iter())
+}
+
+/// The command for a menu id. Ids are indices into the flattened [`MENUS`]
+/// plus one, so id 0 never names an item.
+pub fn command(id: u16) -> Option<Command> {
+    let index = (id as usize).checked_sub(1)?;
+    menu_items().nth(index).map(|item| item.command)
+}
+
+/// A menu command or accelerator. Exit is platform work and never reaches
+/// here; nothing else is on the bar yet.
+pub fn handle_command(_s: &mut AppState, _command: Command) -> Effects {
+    Effects::none()
+}
+
+// ---------------------------------------------------------------------------
+// The rho subprocess, as the app sees it
+// ---------------------------------------------------------------------------
+
+/// rho was spawned and its readers are running. The app's account of the
+/// connection starts here; `ready` (a protocol event) confirms it.
+pub fn handle_started(_s: &mut AppState) -> Effects {
+    Effects::none()
+}
+
+/// rho could not be started. The floor classified; `describe` words it.
+pub fn handle_spawn_failed(s: &mut AppState, incident: &Incident) -> Effects {
+    s.connection = Connection::SpawnFailed;
+    Effects::one(Effect::Report(describe(incident)))
+}
+
+/// One line of rho's stdout arrived. Parsing is pure (rpc.rs); until the
+/// protocol module lands this is the honest no-op.
+pub fn handle_line(_s: &mut AppState, _line: &str) -> Effects {
+    Effects::none()
+}
+
+/// rho's stdout closed: the process exited, or was never started.
+pub fn handle_closed(_s: &mut AppState) -> Effects {
+    Effects::none()
+}
+
+#[cfg(test)]
+// Tests unwrap: that is what tests are for.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_change_repaints_only_when_the_palette_moves() {
+        let mut s = AppState::default();
+        assert!(handle_settings_changed(&mut s, ThemeChoice::LIGHT).is_empty());
+        assert!(handle_settings_changed(&mut s, ThemeChoice::DARK).requests_repaint());
+        assert_eq!(s.theme, DARK);
+    }
+
+    #[test]
+    fn the_title_leaves_the_bootstrap_caption_on_the_first_act() {
+        let mut s = AppState::default();
+        assert_ne!(
+            title_text(&s),
+            APP_NAME,
+            "a title equal to the bootstrap caption reads as 'not painted from state'"
+        );
+        assert!(title_text(&s).contains("Connecting"));
+        handle_spawn_failed(
+            &mut s,
+            &Incident::SpawnFailed {
+                program: "rho".into(),
+                reason: "x".into(),
+            },
+        );
+        assert!(title_text(&s).contains("not started"));
+    }
+
+    #[test]
+    fn spawn_failure_names_the_program_and_the_fix() {
+        let n = describe(&Incident::SpawnFailed {
+            program: "rho".into(),
+            reason: "The system cannot find the file specified. (os error 2)".into(),
+        });
+        assert_eq!(n.title, "Start rho");
+        assert!(
+            n.message
+                .starts_with("Could not start rho: The system cannot find")
+        );
+        assert!(n.message.contains("RHO_PATH"), "{}", n.message);
+    }
+}

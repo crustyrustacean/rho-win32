@@ -1,0 +1,87 @@
+//! End-to-end: the real window, driven from outside the process.
+//!
+//! `#[ignore]`d by default - it needs a visible, UNLOCKED desktop (a
+//! locked one composites nothing; every pixel check reads black). The
+//! gate runs it: `cargo test --test e2e -- --ignored`. The plumbing is
+//! `support/`: `app` (one `App` per scenario, and `wait_for`), `win`
+//! (the typed Win32 calls, and `Bitmap`'s pixel vocabulary), `theme`
+//! (the registry, and the guard that restores it).
+//!
+//! `E2E_REPEAT=N` runs every scenario N times and reports each
+//! attempt - a timing claim is N of N, written down.
+//!
+//! Which rho? `support::rho()`: the real binary if `RHO_E2E_RHO` or the
+//! sibling checkout's `target/release/rho.exe` exists, else the
+//! `fake-rho` replay. Every scenario that spawns the app goes through
+//! `support::launch`, which sets `RHO_PATH` from it, so no scenario
+//! depends on what happens to be on the PATH.
+#![cfg(windows)]
+
+#[macro_use]
+mod support;
+
+use support::App;
+use support::win;
+
+/// The harness testing itself, on THIS app: the capture is the client
+/// area at the client's size, the paper is a palette colour, and the
+/// window has painted FROM STATE - its title has left the bootstrap
+/// caption. A launch bug would fail every scenario; this one fails
+/// first, and says so.
+#[test]
+#[ignore]
+fn harness_capture_is_the_client_area() {
+    support::run("harness: capture is the client area", || {
+        let mut app = App::launch(&[])?;
+        let bmp = win::capture(app.hwnd)?;
+        let cr = app.client_rect();
+        check!(
+            "the capture is the client area, in physical pixels",
+            bmp.w == cr.right - cr.left && bmp.h == cr.bottom - cr.top,
+            "captured {}x{}, client {}x{}",
+            bmp.w,
+            bmp.h,
+            cr.right - cr.left,
+            cr.bottom - cr.top
+        );
+        // EXACTLY the two papers the app's palettes define - imported,
+        // not spelled. "Anything dark" passed on a LOCKED desktop, whose
+        // captures are black. A capture that is neither palette is not a
+        // capture of this app.
+        check!(
+            "the paper is a palette colour",
+            app.palette()?.is_some(),
+            "got {:?}, which is neither LIGHT's nor DARK's paper",
+            bmp.rgb(bmp.w / 2, bmp.h / 2)
+        );
+        app.close()?;
+        Ok(())
+    });
+}
+
+/// The floor's contract with rho, end to end on the real window: the
+/// app spawns rho, rho says `ready`, and the window SHOWS it - through
+/// the title, which is the app's own account and what every scenario
+/// reads. Then a close is clean, and no rho is left behind.
+///
+/// Today this is expected to FAIL at "Connected": the scaffold spawns
+/// rho and reads its lines but does not understand them yet (app/rpc.rs
+/// is the next item). It is written first on purpose - a feature with
+/// no scenario is a feature nobody has seen - and goes green the moment
+/// `ready` is handled.
+#[test]
+#[ignore]
+fn connects_to_rho_and_shows_it() {
+    support::run("connect: spawn rho, see Connected, close cleanly", || {
+        let mut app = App::launch(&[])?;
+        app.wait_title("Connected")?;
+        app.close()?;
+        check!(
+            "rho did not outlive the window",
+            support::rho_count() == 0,
+            "{} rho processes left",
+            support::rho_count()
+        );
+        Ok(())
+    });
+}
