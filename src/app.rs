@@ -241,6 +241,9 @@ pub struct AppState {
     pub dpi: u32,
     /// The app's account of the rho subprocess.
     pub connection: Connection,
+    /// The requests in flight, by id (`rpc::Pending`): how an answer is
+    /// routed back to the kind that asked.
+    pub pending: rpc::Pending,
 }
 
 impl Default for AppState {
@@ -250,6 +253,7 @@ impl Default for AppState {
             theme: LIGHT,
             dpi: 96,
             connection: Connection::Starting,
+            pending: rpc::Pending::default(),
         }
     }
 }
@@ -352,6 +356,8 @@ pub fn title_text(s: &AppState) -> String {
     match &s.connection {
         Connection::Starting => format!("{APP_NAME} — Connecting…"),
         Connection::SpawnFailed => format!("{APP_NAME} — rho not started"),
+        Connection::Ready => format!("{APP_NAME} — Connected"),
+        Connection::Closed => format!("{APP_NAME} — rho disconnected"),
     }
 }
 
@@ -361,8 +367,12 @@ pub fn title_text(s: &AppState) -> String {
 pub enum Connection {
     /// Spawned (or spawning); rho has not said `ready` yet.
     Starting,
+    /// rho said `ready`: the protocol is up.
+    Ready,
     /// rho could not be started; a Notice said so.
     SpawnFailed,
+    /// rho's stdout closed after it was up: it exited, or crashed.
+    Closed,
 }
 
 /// The header strip's text.
@@ -533,12 +543,31 @@ pub fn handle_spawn_failed(s: &mut AppState, incident: &Incident) -> Effects {
 
 /// One line of rho's stdout arrived. Parsing is pure (rpc.rs); until the
 /// protocol module lands this is the honest no-op.
-pub fn handle_line(_s: &mut AppState, _line: &str) -> Effects {
-    Effects::none()
+/// One stdout line from rho. Parsed by `rpc` (pure), routed here.
+pub fn handle_line(s: &mut AppState, line: &str) -> Effects {
+    let Some(event) = rpc::parse_line(line, &mut s.pending) else {
+        return Effects::none();
+    };
+    handle_event(s, event)
+}
+
+/// One protocol event. The state machine's front door: every event from
+/// rho arrives here, whatever thread read it.
+pub fn handle_event(s: &mut AppState, event: rpc::RhoEvent) -> Effects {
+    match event {
+        rpc::RhoEvent::Ready => {
+            s.connection = Connection::Ready;
+            Effects::none()
+        }
+        // The rest of the stream lands with the state machine's other
+        // arms (usage, models, the transcript).
+        _ => Effects::none(),
+    }
 }
 
 /// rho's stdout closed: the process exited, or was never started.
-pub fn handle_closed(_s: &mut AppState) -> Effects {
+pub fn handle_closed(s: &mut AppState) -> Effects {
+    s.connection = Connection::Closed;
     Effects::none()
 }
 
@@ -554,6 +583,39 @@ mod tests {
         assert!(handle_settings_changed(&mut s, ThemeChoice::LIGHT).is_empty());
         assert!(handle_settings_changed(&mut s, ThemeChoice::DARK).requests_repaint());
         assert_eq!(s.theme, DARK);
+    }
+
+    #[test]
+    fn ready_means_connected_and_the_title_says_so() {
+        let mut s = AppState::default();
+        let e = handle_line(&mut s, r#"{"method":"ready","params":{}}"#);
+        assert_eq!(s.connection, Connection::Ready);
+        assert!(title_text(&s).contains("Connected"), "{}", title_text(&s));
+        assert!(
+            e == Effects::none(),
+            "a repaint is requested by the caller's act; nothing else to do: {e:?}"
+        );
+    }
+
+    #[test]
+    fn a_line_that_is_not_an_event_changes_nothing() {
+        let mut s = AppState::default();
+        let _ = handle_line(&mut s, "garbage");
+        let _ = handle_line(&mut s, r#"{"method":"something/new"}"#);
+        assert_eq!(s.connection, Connection::Starting);
+    }
+
+    #[test]
+    fn closed_after_ready_means_disconnected_and_the_title_says_so() {
+        let mut s = AppState::default();
+        let _ = handle_line(&mut s, r#"{"method":"ready","params":{}}"#);
+        handle_closed(&mut s);
+        assert_eq!(s.connection, Connection::Closed);
+        assert!(
+            title_text(&s).contains("disconnected"),
+            "{}",
+            title_text(&s)
+        );
     }
 
     #[test]
