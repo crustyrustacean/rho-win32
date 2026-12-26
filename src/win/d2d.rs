@@ -63,13 +63,15 @@ use windows_numerics::Vector2;
 use crate::app::{self, Rgba, Theme};
 
 const MARGIN: f32 = 16.0;
-const HEADER_HEIGHT: f32 = 60.0;
 /// Row indices at or above this, in the harness's rect query, mean
 /// "the n-th button" (`BUTTON_BASE + n`) or "the n-th input"
 /// (`INPUT_BASE + n`) rather than a Row.
 const BUTTON_BASE: usize = usize::MAX / 2;
 const INPUT_BASE: usize = usize::MAX / 2 + usize::MAX / 4;
-const HEADER_TOP: f32 = 14.0;
+/// The header strip's own pad, above and below its one line of text.
+/// (The page margin is 16; the strip's is a little less, so the title
+/// reads as part of the chrome, not as a block of the transcript.)
+const HEADER_TOP: f32 = 10.0;
 const HEADER_FONT_SIZE: f32 = 18.0;
 const DOC_FONT_SIZE: f32 = 14.0;
 /// The status strip at the bottom of the window, in DIPs.
@@ -131,10 +133,10 @@ fn nth_row(
 /// margin, top at the body's top plus a margin - and never past the
 /// body's bottom. A card taller than the body is clipped by the draw;
 /// what fits is what shows.
-pub(super) fn modal_card(content_h: f32, width: f32, window_h: f32) -> D2D_RECT_F {
+pub(super) fn modal_card(content_h: f32, width: f32, window_h: f32, header_h: f32) -> D2D_RECT_F {
     let card_w = (width - 2.0 * MARGIN).clamp(0.0, MODAL_MAX_W);
     let left = ((width - card_w) / 2.0).max(MARGIN);
-    let top = HEADER_HEIGHT + MARGIN;
+    let top = header_h + MARGIN;
     let body_bottom = window_h - STATUS_HEIGHT - COMPOSER_HEIGHT - MARGIN;
     let bottom = (top + content_h + 2.0 * MODAL_PAD).min(body_bottom);
     D2D_RECT_F {
@@ -300,6 +302,10 @@ pub(super) struct D2dRenderer {
     /// The composer box as last drawn, so a click can be asked whether
     /// it is inside it. `None` before the first layout.
     composer_rect: Option<D2D_RECT_F>,
+    /// The header font's line height, measured by DirectWrite once at
+    /// `new()` from a one-line layout: the header strip is twice its pad
+    /// plus this, so the strip is exactly as tall as its text needs.
+    header_line_h: f32,
     /// The transcript's scroll offset as last laid out, in DIPs: the
     /// click test undoes it to find the row that was drawn.
     scroll_offset: f32,
@@ -386,6 +392,16 @@ impl D2dRenderer {
         let doc_format = make_text_format(&dwrite, DOC_FONT_SIZE)?;
         let status_format = make_text_format(&dwrite, STATUS_FONT_SIZE)?;
         let composer_format = make_text_format(&dwrite, COMPOSER_FONT_SIZE)?;
+        // The header's line height, from a real layout of the real format:
+        // the strip's height is derived from it, not guessed.
+        // SAFETY: plain DWrite call; the factory and format are live.
+        let probe = unsafe {
+            dwrite.CreateTextLayout(&[b'M' as u16; 4], &text_format, f32::MAX, f32::MAX)?
+        };
+        let mut m = DWRITE_TEXT_METRICS::default();
+        // SAFETY: out-pointer to an initialized local; probe is live.
+        unsafe { probe.GetMetrics(&mut m) }?;
+        let header_line_h = m.height;
         Ok(Self {
             d2d,
             dwrite,
@@ -405,6 +421,7 @@ impl D2dRenderer {
             modal_rows: Vec::new(),
             transcript_rows: Vec::new(),
             composer_rect: None,
+            header_line_h,
             scroll_offset: 0.0,
             content_height: 0.0,
             window_h: 0.0,
@@ -517,7 +534,7 @@ impl D2dRenderer {
         let text_w = (width_dip - 2.0 * MARGIN).max(0.0);
         // SAFETY: plain DWrite calls; factories and formats are live.
         unsafe {
-            let header_h = (HEADER_HEIGHT - 2.0 * MARGIN).max(0.0);
+            let header_h = self.header_line_h;
             self.layout = Some(self.dwrite.CreateTextLayout(
                 &frame.header_text,
                 &self.text_format,
@@ -598,7 +615,7 @@ impl D2dRenderer {
         let (placed, content_h) =
             app::layout::place(&[(app::layout::Frame::None, rows.clone())], &heights, &m);
         let placed = placed.into_iter().next().unwrap_or_default();
-        let card = modal_card(content_h, width_dip, self.window_h);
+        let card = modal_card(content_h, width_dip, self.window_h, self.header_height());
         self.modal_card = Some(card);
         let left = card.left + MODAL_PAD;
         // A panel taller than the card keeps its trailing buttons in
@@ -876,6 +893,8 @@ impl D2dRenderer {
         };
         // Rows and layouts for the draw, taken out so `target` (a
         // mutable borrow of self) can coexist with reading them.
+        // Read before `target` borrows self mutably below.
+        let header_h = self.header_height();
         let taken = Taken {
             flat: std::mem::take(&mut self.flat),
             row_layouts: std::mem::take(&mut self.row_layouts),
@@ -932,11 +951,11 @@ impl D2dRenderer {
             // frame_width, which is what the rect means.
             target
                 .rt
-                .FillRectangle(&band(frame_width, 0.0, HEADER_HEIGHT), &target.header);
+                .FillRectangle(&band(frame_width, 0.0, header_h), &target.header);
             // The canvas: everything between the two strips. Defined
             // once - it is the body's fill and, below, its clip.
             let composer_top = frame_height - STATUS_HEIGHT - COMPOSER_HEIGHT;
-            let body = band(frame_width, HEADER_HEIGHT, composer_top);
+            let body = band(frame_width, header_h, composer_top);
             target.rt.FillRectangle(&body, &target.body);
             // The transcript column, from the top of the body, in the
             // clip: a long transcript must never paint over the strips.
@@ -944,7 +963,7 @@ impl D2dRenderer {
             target
                 .rt
                 .PushAxisAlignedClip(&body, D2D1_ANTIALIAS_MODE_ALIASED);
-            let base_y = HEADER_HEIGHT + MARGIN - frame.scroll_offset;
+            let base_y = header_h + MARGIN - frame.scroll_offset;
             for fr in &taken.frame_rects {
                 let fill = frame.palette.frame(fr.fill);
                 if fill.3 > 0 {
@@ -1135,7 +1154,8 @@ impl D2dRenderer {
     /// height of the last layout: the body minus the top margin and the
     /// gap above the status strip.
     pub(super) fn viewport_height(&self) -> f32 {
-        (self.window_h - HEADER_HEIGHT - STATUS_HEIGHT - COMPOSER_HEIGHT - 2.0 * MARGIN).max(0.0)
+        (self.window_h - self.header_height() - STATUS_HEIGHT - COMPOSER_HEIGHT - 2.0 * MARGIN)
+            .max(0.0)
     }
 
     /// How many frame fills and rows the last layout produced.
@@ -1200,10 +1220,10 @@ impl D2dRenderer {
         scroll: f32,
     ) -> Option<app::layout::Action> {
         let composer_top = self.window_h - STATUS_HEIGHT - COMPOSER_HEIGHT;
-        if at.y < HEADER_HEIGHT || at.y >= composer_top {
+        if at.y < self.header_height() || at.y >= composer_top {
             return None;
         }
-        let y = at.y + scroll - (HEADER_HEIGHT + MARGIN);
+        let y = at.y + scroll - (self.header_height() + MARGIN);
         let i = modal_hit(&self.flat, at.x, y)?;
         match self.transcript_rows.get(i)? {
             app::layout::Row::Button { action, .. } | app::layout::Row::Input { action, .. } => {
@@ -1239,7 +1259,7 @@ impl D2dRenderer {
             row_i
         };
         let r = self.flat.get(self.flat_of_row(row_i)?)?.rect;
-        let base = HEADER_HEIGHT + MARGIN - self.scroll_offset;
+        let base = self.header_height() + MARGIN - self.scroll_offset;
         let (dx, dy) = self.dpi(hwnd);
         let sx = dx / 96.0;
         let sy = dy / 96.0;
@@ -1260,6 +1280,30 @@ impl D2dRenderer {
     /// layout.
     pub(super) fn composer_rect(&self) -> Option<D2D_RECT_F> {
         self.composer_rect
+    }
+
+    /// The header font's line height, as DirectWrite measured it.
+    #[cfg(test)]
+    pub(super) fn header_line_height(&self) -> f32 {
+        self.header_line_h
+    }
+
+    /// The header strip's height: its pad, its line, its pad.
+    pub(super) fn header_height(&self) -> f32 {
+        2.0 * HEADER_TOP + self.header_line_h
+    }
+
+    /// The header strip's height in PHYSICAL pixels, for the harness.
+    pub(super) fn header_height_px(&self, hwnd: HWND) -> i32 {
+        let (_, dy) = self.dpi(hwnd);
+        (self.header_height() * dy / 96.0).round() as i32
+    }
+
+    /// The header text's layout as last built (the tests ask what it
+    /// measured).
+    #[cfg(test)]
+    pub(super) fn header_layout(&self) -> Option<IDWriteTextLayout> {
+        self.layout.clone()
     }
 
     /// Is `at` (DIPs, client coordinates) inside the composer box that
@@ -1575,7 +1619,7 @@ mod transcript_tests {
                 "row {i} inside the card: {rr:?} vs {card:?}"
             );
         }
-        let body_top = HEADER_HEIGHT;
+        let body_top = r.header_height();
         let body_bottom = 600.0 - STATUS_HEIGHT - COMPOSER_HEIGHT;
         assert!(
             card.top >= body_top && card.bottom <= body_bottom,
@@ -1614,7 +1658,7 @@ mod transcript_tests {
         let card = r.modal_card().expect("a card");
         let body_bottom = 600.0 - STATUS_HEIGHT - COMPOSER_HEIGHT;
         assert!(
-            card.bottom <= body_bottom && card.top >= HEADER_HEIGHT,
+            card.bottom <= body_bottom && card.top >= r.header_height(),
             "a tall card never paints over a strip: {card:?}"
         );
         let f = frame_with(vec![]);
@@ -1772,7 +1816,7 @@ mod transcript_tests {
         };
         // Not scrolled: the rects are from the transcript's top, which
         // sits MARGIN below the header - where the draw puts it.
-        let base = HEADER_HEIGHT + MARGIN;
+        let base = r.header_height() + MARGIN;
         assert_eq!(
             r.transcript_click(at(approve, base), 0.0),
             Some(Action::Approve(0))
@@ -1806,10 +1850,10 @@ mod transcript_tests {
         // so to put a rect's middle at screen Y, scroll = mid + HEADER
         // + MARGIN - Y.
         let text_mid = (text.top + text.bottom) / 2.0;
-        let scroll = text_mid + HEADER_HEIGHT + MARGIN - (HEADER_HEIGHT - 10.0);
+        let scroll = text_mid + r.header_height() + MARGIN - (r.header_height() - 10.0);
         let in_header = app::Point {
             x: (text.left + text.right) / 2.0,
-            y: HEADER_HEIGHT - 10.0,
+            y: r.header_height() - 10.0,
         };
         // Its rect, mapped, IS under that point - so only the clip can
         // say no. (Text is nothing anyway; the buttons are what a
@@ -1817,15 +1861,49 @@ mod transcript_tests {
         assert_eq!(r.transcript_click(in_header, scroll), None);
         let approve = r.transcript_row_rect(1).expect("the Approve row");
         let a_mid = (approve.top + approve.bottom) / 2.0;
-        let scroll = a_mid + HEADER_HEIGHT + MARGIN - (HEADER_HEIGHT - 10.0);
+        let scroll = a_mid + r.header_height() + MARGIN - (r.header_height() - 10.0);
         let in_header = app::Point {
             x: (approve.left + approve.right) / 2.0,
-            y: HEADER_HEIGHT - 10.0,
+            y: r.header_height() - 10.0,
         };
         assert_eq!(
             r.transcript_click(in_header, scroll),
             None,
             "an Approve scrolled under the header is not clickable"
+        );
+    }
+
+    /// The header strip is exactly as tall as its text needs: the top
+    /// pad, the header font's line height, the top pad again. Not a
+    /// magic number that once left 22 DIPs of dead space under one line,
+    /// and not so tight that the text layout clips. The text is
+    /// measured by DirectWrite, so the strip is a function of the font.
+    #[test]
+    fn the_header_strip_is_its_text_height_plus_its_pads() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let f = frame_with(vec![]);
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        let text_h = r.header_line_height();
+        assert!(text_h > 0.0, "the header font measured: {text_h}");
+        let want = 2.0 * HEADER_TOP + text_h;
+        assert_eq!(r.header_height(), want);
+        // And a real strip: taller than the text, shorter than the old 60.
+        assert!(r.header_height() > text_h);
+        assert!(
+            r.header_height() < 60.0,
+            "the old height, with its dead space"
+        );
+        // The header text's layout is NOT clipped by the strip: its
+        // box is at least the text's height.
+        let layout = r.header_layout().expect("a header layout");
+        let mut m = DWRITE_TEXT_METRICS::default();
+        // SAFETY: out-pointer to an initialized local; layout is live.
+        unsafe { layout.GetMetrics(&mut m) }.expect("metrics");
+        assert!(
+            m.height <= r.header_height(),
+            "the text ({}) fits the strip ({})",
+            m.height,
+            r.header_height()
         );
     }
 

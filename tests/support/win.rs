@@ -150,6 +150,17 @@ pub fn query_composer_rect(h: HWND) -> Option<(i32, i32, i32, i32)> {
 }
 
 pub const MSG_QUERY_TRANSCRIPT_RECT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 105;
+pub const MSG_QUERY_HEADER_HEIGHT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 106;
+
+/// The header strip's height in physical pixels, as the app draws it.
+pub fn query_header_height(h: HWND) -> Option<i32> {
+    // SAFETY: a message in the app's own range to a window of any
+    // process; the app's arm sets its title and returns 0.
+    unsafe {
+        let _ = SendMessageW(h, MSG_QUERY_HEADER_HEIGHT, None, None);
+    }
+    text(h).trim().parse().ok()
+}
 
 /// A transcript row's drawn rect, in physical client pixels:
 /// `(x, y, w, h)`; `None` when the app says none.

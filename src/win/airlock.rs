@@ -84,6 +84,8 @@ pub(super) const MSG_QUERY_MODAL_RECT: u32 = WM_APP + 101;
 pub(super) const MSG_QUERY_COMPOSER_RECT: u32 = WM_APP + 104;
 /// "Where is transcript row N?" - the harness clicks an approval's.
 pub(super) const MSG_QUERY_TRANSCRIPT_RECT: u32 = WM_APP + 105;
+/// "How tall is the header strip?" - the harness probes a pixel in it.
+pub(super) const MSG_QUERY_HEADER_HEIGHT: u32 = WM_APP + 106;
 
 /// The harness's fence. `SendMessage(WM_NULL)` is NOT a fence: a sent
 /// message is dispatched at the target's next queue poll, BEFORE the
@@ -268,6 +270,16 @@ unsafe fn dispatch(
                 .with_bundle(|b| b.renderer.modal_row_rect_px(hwnd, i))
                 .flatten()
                 .map(|(x, y, w, h)| format!("{x},{y},{w},{h}"))
+                .unwrap_or_else(|| "none".to_owned());
+            // SAFETY: plain Win32 call; the HSTRING lives for the call.
+            let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(answer)) };
+            bundle(hwnd).with_bundle(|b| b.title_borrowed = true);
+            Ok(LRESULT(0))
+        }
+        MSG_QUERY_HEADER_HEIGHT => {
+            let answer = bundle(hwnd)
+                .with_bundle(|b| b.renderer.header_height_px(hwnd))
+                .map(|h| h.to_string())
                 .unwrap_or_else(|| "none".to_owned());
             // SAFETY: plain Win32 call; the HSTRING lives for the call.
             let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(answer)) };

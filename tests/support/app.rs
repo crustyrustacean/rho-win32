@@ -347,16 +347,18 @@ impl App {
         Ok(b.rgb(b.w / 2, b.h / 2))
     }
 
-    /// A pixel of the header strip, well away from its text (the strip
-    /// is 60 DIPs tall; the text starts at the left margin) - and one
-    /// of the status strip at the bottom, likewise. The strips' own
-    /// colours, read from the window: [PAIN] #52 was a strip that drew
-    /// NOTHING for two releases because no test looked at it.
+    /// A pixel of the header strip, well away from its text (the strip's
+    /// height is the app's to know, so it is asked) - and one of the
+    /// status strip at the bottom, likewise. The strips' own colours,
+    /// read from the window: [PAIN] #52 was a strip that drew NOTHING
+    /// for two releases because no test looked at it.
     pub fn strip_pixels(&self) -> Result<(win::Rgb, win::Rgb)> {
         let b = win::capture(self.hwnd)?;
         let dpi = win::dpi(self.hwnd);
         let scale = dpi as f32 / 96.0;
-        let header_y = (30.0 * scale) as i32;
+        let header_h = win::query_header_height(self.hwnd)
+            .ok_or_else(|| Failure("no header height".into()))?;
+        let header_y = header_h / 2;
         let status_y = b.h - (6.0 * scale) as i32;
         // x: 90% across, past the title text; the status strip's panes
         // are left-aligned and end well before that.
