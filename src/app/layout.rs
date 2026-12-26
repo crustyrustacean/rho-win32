@@ -446,3 +446,78 @@ pub fn blocks(s: &super::AppState) -> Vec<(Frame, Vec<Row>)> {
         .map(|(i, block)| block_rows(i, block, s.redirect_texts.get(&i).map(String::as_str)))
         .collect()
 }
+
+// -- Scroll -----------------------------------------------------------------
+//
+// How far the transcript has been scrolled up, as plain state. The floor
+// reports the wheel and the viewport's height; this decides where the
+// column goes. "Stick to bottom": while the newest content is in view,
+// new rows keep it in view - the user never has to chase a stream.
+
+/// The transcript's scroll position.
+///
+/// The default is FOLLOWING: the newest row is in view, and stays there
+/// as the transcript grows. Scrolling up stops the following; coming
+/// back to the bottom resumes it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scroll {
+    /// How far the top of the transcript is above the viewport's top, in
+    /// DIPs. 0 = showing the first row.
+    pub offset: f32,
+    /// The user scrolled away from the bottom; growth no longer moves
+    /// the view. Cleared when the bottom comes back into view.
+    pub stuck: bool,
+}
+
+impl Default for Scroll {
+    fn default() -> Self {
+        Scroll {
+            offset: f32::MAX,
+            stuck: false,
+        }
+    }
+}
+
+impl Scroll {
+    /// The furthest the transcript can scroll in a `viewport_h` tall
+    /// window: 0 when it all fits.
+    fn max_offset(content_h: f32, viewport_h: f32) -> f32 {
+        (content_h - viewport_h).max(0.0)
+    }
+
+    /// Bring `offset` back into range. While following, this means the
+    /// bottom; when stuck, it means the nearest edge.
+    pub fn clamp(&mut self, content_h: f32, viewport_h: f32) {
+        let max = Self::max_offset(content_h, viewport_h);
+        self.offset = self.offset.clamp(0.0, max);
+        if !self.stuck || self.offset >= max - 0.5 {
+            self.offset = max;
+            self.stuck = false;
+        }
+    }
+
+    /// A wheel notch of `delta` DIPs (positive = scroll up, toward older).
+    pub fn wheel(&mut self, delta: f32, content_h: f32, viewport_h: f32) {
+        let max = Self::max_offset(content_h, viewport_h);
+        // Where we were, resolved: following means the bottom.
+        let from = if self.stuck { self.offset } else { max };
+        self.offset = (from - delta).clamp(0.0, max);
+        self.stuck = self.offset < max - 0.5;
+    }
+
+    /// Content grew by `growth` DIPs. If we were following, we still are:
+    /// the newest row stays in view. Nothing else moves.
+    pub fn grew(&mut self, _growth: f32, content_h: f32, viewport_h: f32) {
+        self.clamp(content_h, viewport_h);
+    }
+
+    /// The transcript's top edge relative to the viewport's top.
+    pub fn top(&self) -> f32 {
+        -self.offset
+    }
+
+    /// Is the bottom of the transcript in view?
+    pub fn at_bottom(&self, content_h: f32, viewport_h: f32) -> bool {
+        self.offset >= Self::max_offset(content_h, viewport_h) - 0.5
+    }
+}

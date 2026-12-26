@@ -2,7 +2,7 @@
 //! view's display rules, over rows instead of egui shapes.
 
 use super::block::{ApprovalResolution, ChatBlock, ToolStatus};
-use super::layout::{Action, Frame, Metrics, Placed, Row, Style, block_rows, place};
+use super::layout::{Action, Frame, Metrics, Placed, Row, Scroll, Style, block_rows, place};
 use super::rpc;
 use super::rpc::{RequestKind, RhoEvent};
 use super::{AppState, Effect, Effects};
@@ -588,4 +588,102 @@ fn every_style_and_frame_has_a_colour_in_every_palette_and_its_ink_reads_on_its_
         DARK_PALETTE,
         "high contrast's paper is black: dark inks read on it"
     );
+}
+
+// -- Scroll --
+
+#[test]
+fn scroll_clamps_to_the_content_and_the_top_when_short() {
+    let mut s = Scroll {
+        offset: 500.0,
+        stuck: true,
+    };
+    s.clamp(1000.0, 300.0);
+    assert_eq!(s.offset, 500.0, "stuck: clamped in place, no jump");
+    s.offset = 500.0;
+    s.clamp(200.0, 300.0);
+    assert_eq!(s.offset, 0.0, "short content sits at the top");
+}
+
+#[test]
+fn wheel_up_reveals_older_rows_and_marks_stuck_until_the_bottom_again() {
+    let mut s = Scroll::default();
+    // A 1000-tall transcript in a 300-tall viewport, at the bottom.
+    s.clamp(1000.0, 300.0);
+    assert_eq!(s.offset, 700.0);
+    assert!(!s.stuck);
+    s.wheel(120.0, 1000.0, 300.0);
+    assert_eq!(s.offset, 580.0);
+    assert!(s.stuck, "scrolled away from the bottom");
+    assert!(!s.at_bottom(1000.0, 300.0));
+    s.wheel(-120.0, 1000.0, 300.0);
+    assert_eq!(s.offset, 700.0);
+    assert!(!s.stuck, "back at the bottom: following again");
+    // At the very top, scrolling further up is a no-op.
+    let mut t = Scroll {
+        offset: 0.0,
+        stuck: true,
+    };
+    t.wheel(50.0, 1000.0, 300.0);
+    assert_eq!(t.offset, 0.0);
+    assert!(t.stuck, "still away from the bottom");
+    // Scrolling down from the top (a fresh, following view) goes to the
+    // bottom: that is what following means.
+    let mut f = Scroll::default();
+    f.wheel(-120.0, 1000.0, 300.0);
+    assert_eq!(f.offset, 700.0);
+}
+
+#[test]
+fn new_rows_keep_the_bottom_in_view_only_while_following() {
+    let mut s = Scroll::default();
+    s.clamp(1000.0, 300.0);
+    assert_eq!(s.offset, 700.0);
+    s.grew(150.0, 1150.0, 300.0);
+    assert_eq!(s.offset, 850.0, "followed the growth: still at the bottom");
+    assert!(s.at_bottom(1150.0, 300.0));
+    // Scrolled up: growth must not move the view.
+    s.wheel(400.0, 1150.0, 300.0);
+    assert_eq!(s.offset, 450.0);
+    s.grew(150.0, 1300.0, 300.0);
+    assert_eq!(s.offset, 450.0, "the rows under the eye did not move");
+    assert!(s.stuck);
+}
+
+#[test]
+fn a_short_transcript_never_scrolls_and_growth_is_silent_until_it_overflows() {
+    let mut s = Scroll::default();
+    s.grew(100.0, 100.0, 300.0);
+    assert_eq!(s.offset, 0.0);
+    s.grew(150.0, 250.0, 300.0);
+    assert_eq!(s.offset, 0.0);
+    s.grew(150.0, 400.0, 300.0);
+    assert_eq!(s.offset, 100.0, "overflowed: now following the bottom");
+    assert!(!s.stuck);
+}
+
+#[test]
+fn growing_the_viewport_until_the_bottom_is_in_view_resumes_following() {
+    let mut s = Scroll {
+        offset: 0.0,
+        stuck: true,
+    };
+    // A 1000-tall transcript in a shrinking-then-growing window.
+    s.clamp(1000.0, 300.0);
+    assert_eq!(s.offset, 0.0);
+    assert!(s.stuck, "the top is far from the bottom: still stuck");
+    // The window grows to show all but 100 DIPs; still not the bottom.
+    s.clamp(1000.0, 900.0);
+    assert_eq!(s.offset, 0.0);
+    assert!(s.stuck);
+    // Now everything fits: there is no "away from the bottom" any more.
+    s.clamp(1000.0, 1000.0);
+    assert_eq!(s.offset, 0.0);
+    assert!(
+        !s.stuck,
+        "it all fits: following again, so growth will track"
+    );
+    // And growth now follows.
+    s.grew(300.0, 1300.0, 1000.0);
+    assert_eq!(s.offset, 300.0, "at the bottom of the taller transcript");
 }
