@@ -10,6 +10,7 @@
 
 use super::block::{ApprovalResolution, ChatBlock, ToolStatus};
 use super::text::{cap_head, cap_head_lines, cap_tail};
+use super::{Rgba, Theme};
 
 /// Character budget for a finalized response shown collapsed.
 const RESPONSE_CAP: usize = 12_000;
@@ -316,9 +317,22 @@ pub fn place(
             y += m.padding;
         }
         let mut placed = Vec::with_capacity(rows.len());
+        // Consecutive buttons share one line, the way a toolbar does; the
+        // floor spaces them horizontally. Anything else is a line of its own.
+        let mut on_button_line = false;
+        let mut line_top = y;
         for (ri, row) in rows.iter().enumerate() {
-            if ri > 0 {
+            let is_button = matches!(row, Row::Button { .. });
+            let same_line = is_button && on_button_line;
+            if same_line {
+                // Back up to where this line started: the first button on
+                // it already advanced y past the line's height.
+                y = line_top;
+            } else if ri > 0 {
                 y += m.row_gap;
+                line_top = y;
+            } else {
+                line_top = y;
             }
             let height = match row {
                 Row::Text(_, _) => h.next().copied().unwrap_or(0.0),
@@ -331,6 +345,7 @@ pub fn place(
                 framed,
             });
             y += height;
+            on_button_line = is_button;
         }
         if framed {
             y += m.padding;
@@ -338,4 +353,96 @@ pub fn place(
         out.push(placed);
     }
     (out, y)
+}
+
+// -- Colour -----------------------------------------------------------------
+//
+// Which colour each style and frame gets is the app's decision, so it
+// lives here. The floor converts `Rgba` to D2D and nothing more.
+
+/// The transcript's palette: a fill for every frame, an ink for every style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    pub frame: [Rgba; 7],
+    pub ink: [Rgba; 9],
+    /// A button's border, and an input's.
+    pub edge: Rgba,
+}
+
+impl Palette {
+    pub fn frame(&self, f: Frame) -> Rgba {
+        self.frame[f as usize]
+    }
+    pub fn ink(&self, s: Style) -> Rgba {
+        self.ink[s as usize]
+    }
+}
+
+/// rho-egui's transcript colours (its only theme).
+pub const DARK_PALETTE: Palette = Palette {
+    frame: [
+        Rgba(0, 0, 0, 0),            // None
+        Rgba(0x30, 0x30, 0x45, 255), // User   #303045
+        Rgba(0x3a, 0x2a, 0x00, 255), // Steer  #3a2a00
+        Rgba(0x2e, 0x2e, 0x2e, 255), // Tool   #2e2e2e
+        Rgba(0x5f, 0x1a, 0x1a, 255), // ToolFailed #5f1a1a
+        Rgba(0x3a, 0x30, 0x00, 255), // Approval #3a3000
+        Rgba(0, 0, 0, 0),            // (unused)
+    ],
+    ink: [
+        Rgba(0xdc, 0xdc, 0xdc, 255), // User
+        Rgba(0xea, 0xea, 0xea, 255), // Steer
+        Rgba(0x7a, 0x7a, 0x7a, 255), // Reasoning
+        Rgba(0xea, 0xea, 0xea, 255), // Response
+        Rgba(0xea, 0xea, 0xea, 255), // Tool
+        Rgba(0x9a, 0x9a, 0x9a, 255), // Output
+        Rgba(0x6a, 0x6a, 0x6a, 255), // Info
+        Rgba(0x9a, 0x9a, 0x9a, 255), // Note
+        Rgba(0xea, 0xea, 0xea, 255), // Button
+    ],
+    edge: Rgba(0x7a, 0x7a, 0x7a, 255),
+};
+
+/// The same roles, lightened for the light theme.
+pub const LIGHT_PALETTE: Palette = Palette {
+    frame: [
+        Rgba(0, 0, 0, 0),
+        Rgba(0xdc, 0xe6, 0xf2, 255), // User
+        Rgba(0xf2, 0xe6, 0xdc, 255), // Steer
+        Rgba(0xe6, 0xe6, 0xe6, 255), // Tool
+        Rgba(0xf2, 0xdc, 0xdc, 255), // ToolFailed
+        Rgba(0xf2, 0xe6, 0xdc, 255), // Approval
+        Rgba(0, 0, 0, 0),
+    ],
+    ink: [
+        Rgba(16, 16, 16, 255),       // User
+        Rgba(16, 16, 16, 255),       // Steer
+        Rgba(0x6a, 0x6a, 0x6a, 255), // Reasoning
+        Rgba(16, 16, 16, 255),       // Response
+        Rgba(16, 16, 16, 255),       // Tool
+        Rgba(0x3a, 0x3a, 0x3a, 255), // Output
+        Rgba(0x6a, 0x6a, 0x6a, 255), // Info
+        Rgba(0x6a, 0x6a, 0x6a, 255), // Note
+        Rgba(16, 16, 16, 255),       // Button
+    ],
+    edge: Rgba(0x9a, 0x9a, 0x9a, 255),
+};
+
+/// The palette for a theme.
+pub fn palette_for(theme: &Theme) -> &'static Palette {
+    if theme.paper.0 < 128 {
+        &DARK_PALETTE
+    } else {
+        &LIGHT_PALETTE
+    }
+}
+
+/// The transcript's blocks as `(frame, rows)`, the input to [`place`].
+pub fn blocks(s: &super::AppState) -> Vec<(Frame, Vec<Row>)> {
+    s.transcript
+        .blocks()
+        .iter()
+        .enumerate()
+        .map(|(i, block)| block_rows(i, block, s.redirect_texts.get(&i).map(String::as_str)))
+        .collect()
 }

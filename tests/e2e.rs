@@ -85,3 +85,26 @@ fn connects_to_rho_and_shows_it() {
         Ok(())
     });
 }
+
+#[test]
+#[ignore]
+fn the_footer_reports_the_model_and_provider_once_connected() {
+    support::run(
+        "footer: after Connected, the status strip names the model and provider",
+        || {
+            let mut app = App::launch(&[])?;
+            app.wait_title("Connected")?;
+            // getState lands the model/provider/cwd; the strip is built from
+            // the same state the frame is.
+            app.wait_text("Model:")?;
+            app.wait_text("Provider:")?;
+            let shown = app.visible_text();
+            assert!(
+                !shown.contains("Model: \n") && !shown.contains("Model:  "),
+                "model is empty: {shown:?}"
+            );
+            app.close()?;
+            Ok(())
+        },
+    );
+}

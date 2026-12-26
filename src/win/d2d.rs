@@ -45,8 +45,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget,
-    ID2D1SolidColorBrush,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Factory,
+    ID2D1HwndRenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -109,6 +109,30 @@ pub(super) struct Frame {
     /// The resolved palette for this frame - the app's color decision,
     /// carried across the boundary as owned data, never a reference.
     theme: Theme,
+    /// The transcript, one entry per block: its frame and its rows.
+    transcript: Vec<BlockFrame>,
+    /// The transcript's palette, resolved for the theme.
+    palette: app::layout::Palette,
+}
+
+/// One block of the transcript as the floor draws it: a frame, then rows.
+pub(super) struct BlockFrame {
+    frame: app::layout::Frame,
+    rows: Vec<app::layout::Row>,
+}
+
+impl Frame {
+    /// A frame with no transcript, for the tests.
+    #[cfg(test)]
+    pub(super) fn chrome(header_text: &str, status: Vec<String>, theme: Theme) -> Frame {
+        Frame {
+            header_text: header_text.encode_utf16().collect(),
+            status: status.iter().map(|p| p.encode_utf16().collect()).collect(),
+            theme,
+            transcript: Vec::new(),
+            palette: *app::layout::palette_for(&theme),
+        }
+    }
 }
 
 /// Snapshots the state. Called inside a short borrow; borrows nothing.
@@ -120,6 +144,11 @@ pub(super) fn frame(state: &app::AppState) -> Frame {
             .map(|p| p.encode_utf16().collect())
             .collect(),
         theme: state.theme,
+        transcript: app::layout::blocks(state)
+            .into_iter()
+            .map(|(frame, rows)| BlockFrame { frame, rows })
+            .collect(),
+        palette: *app::layout::palette_for(&state.theme),
     }
 }
 
@@ -145,6 +174,42 @@ pub(super) struct D2dRenderer {
     layout: Option<IDWriteTextLayout>,
     /// The status bar's panes, one layout each, in draw order.
     status_layouts: Vec<IDWriteTextLayout>,
+    /// One text layout per `Row::Text` of the transcript, in order, and
+    /// where every row was placed. Both rebuilt by every `layout()`.
+    row_layouts: Vec<IDWriteTextLayout>,
+    /// The frames behind framed blocks, in draw order (behind the rows).
+    frame_rects: Vec<FrameRect>,
+    /// Every row of the transcript with its rect, in row order, so
+    /// draw() only iterates.
+    flat: Vec<FlatRow>,
+    /// The transcript's total height, in DIPs.
+    content_height: f32,
+}
+
+/// One row of the transcript, flattened for drawing.
+struct FlatRow {
+    /// Where the row goes, in DIPs from the transcript's top.
+    rect: D2D_RECT_F,
+    /// The text layout, for a `Row::Text`; the index into `row_layouts`.
+    text: Option<usize>,
+    style: app::layout::Style,
+    kind: RowKind,
+    /// A button's label or an input's draft, laid out - built in
+    /// `layout_rows`, never inside the draw ([PAIN] #35).
+    label: Option<IDWriteTextLayout>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowKind {
+    Text,
+    Button,
+    Input,
+}
+
+/// A frame behind a block: its fill, and where.
+struct FrameRect {
+    fill: app::layout::Frame,
+    rect: D2D_RECT_F,
 }
 
 // Brushes are created from the target and die with it.
@@ -159,6 +224,10 @@ struct Target {
     /// anything ([PAIN] #35) - and so the document and the chrome can
     /// differ in colour under one theme.
     doc_ink: ID2D1SolidColorBrush,
+    /// The transcript's ink, recolored per style within a frame.
+    row_ink: ID2D1SolidColorBrush,
+    /// A frame fill or a button/input border, recolored per use.
+    fill: ID2D1SolidColorBrush,
 }
 
 impl D2dRenderer {
@@ -181,6 +250,10 @@ impl D2dRenderer {
             target: None,
             layout: None,
             status_layouts: Vec::new(),
+            row_layouts: Vec::new(),
+            frame_rects: Vec::new(),
+            flat: Vec::new(),
+            content_height: 0.0,
         })
     }
 
@@ -252,6 +325,8 @@ impl D2dRenderer {
             marker: brush(neutral)?,
             ink: brush(neutral)?,
             doc_ink: brush(neutral)?,
+            row_ink: brush(neutral)?,
+            fill: brush(neutral)?,
             rt,
         });
         Ok(())
@@ -303,6 +378,153 @@ impl D2dRenderer {
                     )
                 })
                 .collect::<Result<Vec<_>>>()?;
+        }
+        self.layout_rows(frame, width_dip)
+    }
+
+    /// Builds one layout per text row, measures them, positions every
+    /// row and every frame. The measure is the only reason this is not
+    /// in `app`; everything that follows it is arithmetic on the result.
+    fn layout_rows(&mut self, frame: &Frame, width_dip: f32) -> Result<()> {
+        let m = app::layout::Metrics::default();
+        let col_left = MARGIN;
+        let col_right = (width_dip - MARGIN).max(col_left);
+        let text_w = (col_right - col_left - 2.0 * m.padding).max(0.0);
+        // SAFETY: plain DWrite calls; the factory and formats are live.
+        unsafe {
+            self.row_layouts = frame
+                .transcript
+                .iter()
+                .flat_map(|b| b.rows.iter())
+                .filter_map(|r| match r {
+                    app::layout::Row::Text(t, _) => Some(self.dwrite.CreateTextLayout(
+                        &t.encode_utf16().collect::<Vec<_>>(),
+                        &self.doc_format,
+                        text_w,
+                        f32::MAX,
+                    )),
+                    _ => None,
+                })
+                .collect::<Result<Vec<_>>>()?;
+        }
+        let mut heights = Vec::with_capacity(self.row_layouts.len());
+        for l in &self.row_layouts {
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            // SAFETY: out-pointer to an initialized local; layout is live.
+            unsafe { l.GetMetrics(&mut metrics) }?;
+            heights.push(metrics.height);
+        }
+        let blocks: Vec<(app::layout::Frame, Vec<app::layout::Row>)> = frame
+            .transcript
+            .iter()
+            .map(|b| (b.frame, b.rows.clone()))
+            .collect();
+        let (placed, total) = app::layout::place(&blocks, &heights, &m);
+        self.content_height = total;
+
+        self.frame_rects.clear();
+        self.flat.clear();
+        let mut ti = 0usize;
+        for ((frame_kind, rows), placement) in blocks.iter().zip(&placed) {
+            let framed = *frame_kind != app::layout::Frame::None;
+            if framed && let (Some(first), Some(last)) = (placement.first(), placement.last()) {
+                self.frame_rects.push(FrameRect {
+                    fill: *frame_kind,
+                    rect: D2D_RECT_F {
+                        left: col_left,
+                        top: first.top - m.padding,
+                        right: col_right,
+                        bottom: last.top + last.height + m.padding,
+                    },
+                });
+            }
+            let inner_left = if framed {
+                col_left + m.padding
+            } else {
+                col_left
+            };
+            let inner_right = if framed {
+                col_right - m.padding
+            } else {
+                col_right
+            };
+            // Buttons run left to right on one line, each on its own
+            // Placed; a row of buttons shares a top.
+            let mut btn_x = inner_left;
+            let mut btn_top = f32::MIN;
+            for (row, p) in rows.iter().zip(placement) {
+                if p.top != btn_top {
+                    btn_x = inner_left;
+                    btn_top = p.top;
+                }
+                let (kind, style, label, text) = match row {
+                    app::layout::Row::Text(_, style) => (RowKind::Text, *style, None, Some(ti)),
+                    // One line, never wrapping: the width is the layout's.
+                    app::layout::Row::Button { label, .. } => (
+                        RowKind::Button,
+                        app::layout::Style::Button,
+                        Some(unsafe {
+                            // SAFETY: plain DWrite call; factory and format are live.
+                            self.dwrite.CreateTextLayout(
+                                &label.encode_utf16().collect::<Vec<_>>(),
+                                &self.doc_format,
+                                f32::MAX,
+                                m.button_h,
+                            )?
+                        }),
+                        None,
+                    ),
+                    app::layout::Row::Input { draft, .. } => (
+                        RowKind::Input,
+                        app::layout::Style::Output,
+                        Some(unsafe {
+                            // SAFETY: plain DWrite call; factory and format are live.
+                            self.dwrite.CreateTextLayout(
+                                &draft.encode_utf16().collect::<Vec<_>>(),
+                                &self.doc_format,
+                                (inner_right - inner_left - 2.0 * m.padding).max(0.0),
+                                m.input_h,
+                            )?
+                        }),
+                        None,
+                    ),
+                };
+                let rect = match kind {
+                    RowKind::Text => D2D_RECT_F {
+                        left: inner_left,
+                        top: p.top,
+                        right: inner_right,
+                        bottom: p.top + p.height,
+                    },
+                    RowKind::Button => {
+                        let w = label_width(label.as_ref())? + 2.0 * m.padding;
+                        let r = D2D_RECT_F {
+                            left: btn_x,
+                            top: p.top,
+                            right: (btn_x + w).min(inner_right),
+                            bottom: p.top + p.height,
+                        };
+                        btn_x += w + 6.0;
+                        r
+                    }
+                    RowKind::Input => D2D_RECT_F {
+                        left: inner_left,
+                        top: p.top,
+                        right: inner_right,
+                        bottom: p.top + p.height,
+                    },
+                };
+                if text.is_some() {
+                    ti += 1;
+                }
+                self.flat.push(FlatRow {
+                    rect,
+                    text,
+                    style,
+                    kind,
+                    label,
+                });
+            }
         }
         Ok(())
     }
@@ -381,6 +603,92 @@ impl D2dRenderer {
             // once - it is the body's fill and, below, its clip.
             let body = band(frame_width, HEADER_HEIGHT, frame_height - STATUS_HEIGHT);
             target.rt.FillRectangle(&body, &target.body);
+            // The transcript column, from the top of the body, in the
+            // clip: a long transcript must never paint over the strips.
+            // Frames first (behind), then the rows on top of them.
+            target
+                .rt
+                .PushAxisAlignedClip(&body, D2D1_ANTIALIAS_MODE_ALIASED);
+            let m = app::layout::Metrics::default();
+            let base_y = HEADER_HEIGHT + MARGIN;
+            for fr in &self.frame_rects {
+                let fill = frame.palette.frame(fr.fill);
+                if fill.3 > 0 {
+                    target.fill.SetColor(&color(fill));
+                    let mut r = fr.rect;
+                    r.top += base_y;
+                    r.bottom += base_y;
+                    target.rt.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: r,
+                            radiusX: 6.0,
+                            radiusY: 6.0,
+                        },
+                        &target.fill,
+                    );
+                }
+            }
+            for row in &self.flat {
+                let mut r = row.rect;
+                r.top += base_y;
+                r.bottom += base_y;
+                let ink = frame.palette.ink(row.style);
+                match row.kind {
+                    RowKind::Text => {
+                        target.row_ink.SetColor(&color(ink));
+                        if let Some(i) = row.text
+                            && let Some(l) = self.row_layouts.get(i)
+                        {
+                            target.rt.DrawTextLayout(
+                                Vector2 {
+                                    x: r.left,
+                                    y: r.top,
+                                },
+                                l,
+                                &target.row_ink,
+                                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            );
+                        }
+                    }
+                    RowKind::Button => {
+                        target.fill.SetColor(&color(frame.theme.paper));
+                        target.rt.FillRectangle(&r, &target.fill);
+                        target.row_ink.SetColor(&color(frame.palette.edge));
+                        target.rt.DrawRectangle(&r, &target.row_ink, 1.0, None);
+                        target.row_ink.SetColor(&color(ink));
+                        if let Some(l) = &row.label {
+                            target.rt.DrawTextLayout(
+                                Vector2 {
+                                    x: r.left + 8.0,
+                                    y: r.top + (r.bottom - r.top - m.button_h) / 2.0,
+                                },
+                                l,
+                                &target.row_ink,
+                                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            );
+                        }
+                    }
+                    RowKind::Input => {
+                        target.fill.SetColor(&color(frame.theme.paper));
+                        target.rt.FillRectangle(&r, &target.fill);
+                        target.row_ink.SetColor(&color(frame.palette.edge));
+                        target.rt.DrawRectangle(&r, &target.row_ink, 1.0, None);
+                        if let Some(l) = &row.label {
+                            target.row_ink.SetColor(&color(ink));
+                            target.rt.DrawTextLayout(
+                                Vector2 {
+                                    x: r.left + 8.0,
+                                    y: r.top + 4.0,
+                                },
+                                l,
+                                &target.row_ink,
+                                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            );
+                        }
+                    }
+                }
+            }
+            target.rt.PopAxisAlignedClip();
             target.rt.DrawTextLayout(
                 Vector2 {
                     x: MARGIN,
@@ -459,6 +767,31 @@ impl D2dRenderer {
         Ok(())
     }
 
+    /// The transcript's laid-out height, in DIPs. Zero with no transcript.
+    /// The scroll step's input; nothing reads it before that.
+    #[allow(dead_code, reason = "read by the scroll step, next")]
+    pub(super) fn content_height(&self) -> f32 {
+        self.content_height
+    }
+
+    /// How many frame fills and rows the last layout produced.
+    #[cfg(test)]
+    pub(super) fn counts(&self) -> (usize, usize) {
+        (self.frame_rects.len(), self.flat.len())
+    }
+
+    /// A row's rect, by row index, relative to the transcript's top.
+    #[cfg(test)]
+    pub(super) fn row_rect(&self, i: usize) -> Option<D2D_RECT_F> {
+        self.flat.get(i).map(|r| r.rect)
+    }
+
+    /// A frame fill's rect, by frame index.
+    #[cfg(test)]
+    pub(super) fn frame_rect(&self, i: usize) -> Option<(app::layout::Frame, D2D_RECT_F)> {
+        self.frame_rects.get(i).map(|f| (f.fill, f.rect))
+    }
+
     /// Rebuilds the device-dependent half after device loss.
     pub(super) fn recreate(&mut self, hwnd: HWND) -> Result<()> {
         let Some(pixels) = client_px(hwnd)? else {
@@ -466,6 +799,19 @@ impl D2dRenderer {
         };
         self.target = None;
         self.create_target(hwnd, pixels)
+    }
+}
+
+/// A label layout's width. Layout time only: it is a fallible query.
+fn label_width(l: Option<&IDWriteTextLayout>) -> Result<f32> {
+    match l {
+        Some(l) => {
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            // SAFETY: out-pointer to an initialized local; layout is live.
+            unsafe { l.GetMetrics(&mut metrics) }?;
+            Ok(metrics.widthIncludingTrailingWhitespace)
+        }
+        None => Ok(0.0),
     }
 }
 
@@ -523,11 +869,7 @@ mod tests {
     #[test]
     fn a_layout_is_built_without_a_target() {
         let mut r = D2dRenderer::new().expect("factories");
-        let f = Frame {
-            header_text: "hello".encode_utf16().collect(),
-            status: Vec::new(),
-            theme: app::LIGHT,
-        };
+        let f = Frame::chrome("hello", vec![], app::LIGHT);
         r.layout(&f, 300.0, 300.0).expect("layout");
         assert!(r.layout.is_some());
     }
@@ -537,11 +879,7 @@ mod tests {
     #[test]
     fn the_retained_layout_reports_its_geometry() {
         let mut r = D2dRenderer::new().expect("factories");
-        let f = Frame {
-            header_text: "the quick brown fox".encode_utf16().collect(),
-            status: Vec::new(),
-            theme: app::LIGHT,
-        };
+        let f = Frame::chrome("the quick brown fox", vec![], app::LIGHT);
         r.layout(&f, 120.0, 300.0).expect("layout"); // narrow enough to wrap
         let layout = r.layout.as_ref().unwrap();
         let mut metrics = DWRITE_TEXT_METRICS::default();
@@ -551,6 +889,105 @@ mod tests {
         assert!(
             metrics.height > HEADER_FONT_SIZE,
             "wrapped to more than one line"
+        );
+    }
+}
+
+#[cfg(test)]
+// Tests unwrap and expect: that is what tests are for.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod transcript_tests {
+    use super::*;
+    use crate::app::layout::{Action, Row, Style};
+
+    fn block(frame: app::layout::Frame, rows: Vec<Row>) -> BlockFrame {
+        BlockFrame { frame, rows }
+    }
+
+    fn frame_with(blocks: Vec<BlockFrame>) -> Frame {
+        let mut f = Frame::chrome("h", vec![], app::DARK);
+        f.transcript = blocks;
+        f
+    }
+
+    #[test]
+    fn a_transcript_lays_out_its_rows_in_order_and_tallies_its_height() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let f = frame_with(vec![
+            block(
+                app::layout::Frame::User,
+                vec![Row::Text("hello".into(), Style::User)],
+            ),
+            block(
+                app::layout::Frame::None,
+                vec![Row::Text("✓ compacted".into(), Style::Info)],
+            ),
+        ]);
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        let (frames, rows) = r.counts();
+        assert_eq!((frames, rows), (1, 2), "one framed block, two text rows");
+        let user = r.frame_rect(0).unwrap().1;
+        let first = r.row_rect(0).unwrap();
+        let second = r.row_rect(1).unwrap();
+        assert!(
+            user.top < first.top && user.bottom > first.bottom,
+            "the frame surrounds its row: frame {user:?} row {first:?}"
+        );
+        assert!(
+            second.top > first.bottom,
+            "info comes after the user block: {first:?} {second:?}"
+        );
+        assert!(r.content_height() > 0.0);
+        assert_eq!(
+            first.right - first.left,
+            400.0 - 2.0 * MARGIN - 2.0 * 8.0,
+            "text width is the column minus the frame's padding"
+        );
+    }
+
+    #[test]
+    fn a_button_is_as_wide_as_its_label_and_two_buttons_share_a_line() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let f = frame_with(vec![block(
+            app::layout::Frame::Approval,
+            vec![
+                Row::Text("bash ls (high)".into(), Style::Tool),
+                Row::Button {
+                    label: "Approve".into(),
+                    action: Action::Approve(0),
+                },
+                Row::Button {
+                    label: "Deny".into(),
+                    action: Action::Deny(0),
+                },
+                Row::Input {
+                    draft: "use tabs".into(),
+                    action: Action::Redirect(0),
+                },
+            ],
+        )]);
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        let (_, rows) = r.counts();
+        assert_eq!(rows, 4);
+        let approve = r.row_rect(1).unwrap();
+        let deny = r.row_rect(2).unwrap();
+        let input = r.row_rect(3).unwrap();
+        assert!(
+            approve.right - approve.left < 120.0,
+            "a button hugs its label: {approve:?}"
+        );
+        assert_eq!(approve.top, deny.top, "the two buttons share a line");
+        assert!(
+            deny.left > approve.right,
+            "deny is to the right of approve: {approve:?} {deny:?}"
+        );
+        assert!(
+            input.top >= approve.bottom,
+            "the input is below the buttons"
+        );
+        assert!(
+            input.right - input.left > approve.right - approve.left,
+            "the input spans the column"
         );
     }
 }

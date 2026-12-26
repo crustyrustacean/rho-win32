@@ -469,9 +469,20 @@ pub fn header_text(_s: &AppState) -> String {
     "rho — Rust programming assistant".to_owned()
 }
 
-/// The status bar's panes, left to right.
-pub fn status_text(_s: &AppState) -> Vec<String> {
-    vec!["Starting…".to_owned()]
+/// The status bar's panes, left to right: the usage line (rho-egui's
+/// footer, as one line), then the model, the provider, and the cwd.
+pub fn status_text(s: &AppState) -> Vec<String> {
+    let mut panes = vec![s.usage.footer()];
+    if !s.current_model.is_empty() {
+        panes.push(format!("Model: {}", s.current_model));
+    }
+    if !s.current_provider.is_empty() {
+        panes.push(format!("Provider: {}", s.current_provider));
+    }
+    if !s.current_cwd.is_empty() {
+        panes.push(s.current_cwd.clone());
+    }
+    panes
 }
 
 /// The transcript as one text per row, in draw order: the single source
@@ -707,7 +718,7 @@ mod tests {
             "hello
 hi there
 ✓ compacted
-Starting…",
+Session statistics unavailable",
             "{text}"
         );
     }
@@ -732,6 +743,39 @@ Starting…",
                 "[Deny]".to_owned(),
                 "> use tabs".to_owned(),
             ]
+        );
+    }
+
+    #[test]
+    fn status_text_is_the_usage_line_then_model_provider_and_cwd() {
+        let mut s = AppState {
+            current_model: "gpt-x".into(),
+            current_provider: "openai".into(),
+            current_cwd: "C:/dev".into(),
+            usage: agent::UsageState {
+                status: agent::StatsStatus::Unavailable,
+                ..agent::UsageState::default()
+            },
+            ..AppState::default()
+        };
+        let panes = status_text(&s);
+        assert_eq!(panes[0], "Session statistics unavailable", "{panes:?}");
+        assert_eq!(
+            panes[1..],
+            ["Model: gpt-x", "Provider: openai", "C:/dev"],
+            "{panes:?}"
+        );
+        s.usage.status = agent::StatsStatus::Available;
+        let panes = status_text(&s);
+        assert!(panes[0].starts_with("Input: "), "{}", panes[0]);
+        assert!(panes[0].contains("Session expenditure: "), "{}", panes[0]);
+        // While nothing is known, the strip says so and shows NO blank
+        // panes: no "Model: " with nothing after it.
+        let blank = status_text(&AppState::default());
+        assert_eq!(
+            blank,
+            vec!["Session statistics unavailable".to_owned()],
+            "{blank:?}"
         );
     }
 

@@ -466,6 +466,10 @@ fn place_stacks_blocks_with_gaps_and_pads_only_framed_ones() {
             Frame::Approval,
             vec![
                 Row::Button {
+                    label: "Approve".into(),
+                    action: Action::Approve(0),
+                },
+                Row::Button {
                     label: "Deny".into(),
                     action: Action::Deny(0),
                 },
@@ -502,11 +506,17 @@ fn place_stacks_blocks_with_gaps_and_pads_only_framed_ones() {
             }
         ]
     );
-    // gap 10 -> 80; padding 5 -> 85 (an approval IS framed); button 20 -> 105;
+    // gap 10 -> 80; padding 5 -> 85 (an approval IS framed). Both buttons
+    // share the line at 85 (consecutive buttons run side by side); 20 -> 105;
     // gap 2 -> 107; input 22 -> 129; padding 5 -> 134
     assert_eq!(
         placed[2],
         vec![
+            Placed {
+                top: 85.0,
+                height: 20.0,
+                framed: true
+            },
             Placed {
                 top: 85.0,
                 height: 20.0,
@@ -527,4 +537,55 @@ fn place_with_no_blocks_is_empty_and_zero_tall() {
     let (placed, total) = place(&[], &[], &Metrics::default());
     assert!(placed.is_empty());
     assert_eq!(total, 0.0);
+}
+
+// -- Colour --
+
+#[test]
+fn every_style_and_frame_has_a_colour_in_every_palette_and_its_ink_reads_on_its_frame() {
+    use super::layout::{DARK_PALETTE, LIGHT_PALETTE, palette_for};
+    use super::{DARK, HIGH_CONTRAST, LIGHT};
+    for p in [&DARK_PALETTE, &LIGHT_PALETTE] {
+        for s in [
+            Style::User,
+            Style::Steer,
+            Style::Reasoning,
+            Style::Response,
+            Style::Tool,
+            Style::Output,
+            Style::Info,
+            Style::Note,
+            Style::Button,
+        ] {
+            let ink = p.ink(s);
+            assert!(ink.3 == 255, "{s:?} is opaque in {p:?}");
+        }
+        for f in [
+            Frame::User,
+            Frame::Steer,
+            Frame::Tool,
+            Frame::ToolFailed,
+            Frame::Approval,
+        ] {
+            let fill = p.frame(f);
+            assert!(fill.3 == 255, "{f:?} is an opaque fill");
+        }
+        // A user message reads on its frame: the ink is lighter than the fill in dark, darker in light.
+        let lum = |c: super::Rgba| u32::from(c.0) + u32::from(c.1) + u32::from(c.2);
+        let reads = if p == &DARK_PALETTE {
+            lum(p.ink(Style::User)) > lum(p.frame(Frame::User))
+        } else {
+            lum(p.ink(Style::User)) < lum(p.frame(Frame::User))
+        };
+        assert!(reads, "user ink does not read on its frame: {p:?}");
+    }
+    // By value: a `const` has no single address, so pointer comparison
+    // would compare two inlined copies.
+    assert_eq!(*palette_for(&DARK), DARK_PALETTE);
+    assert_eq!(*palette_for(&LIGHT), LIGHT_PALETTE);
+    assert_eq!(
+        *palette_for(&HIGH_CONTRAST),
+        DARK_PALETTE,
+        "high contrast's paper is black: dark inks read on it"
+    );
 }
