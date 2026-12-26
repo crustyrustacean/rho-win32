@@ -294,3 +294,38 @@ fn the_three_lists_are_pure_information_and_change_nothing_else() {
         "an empty tool list still opens the inspector - it says so itself"
     );
 }
+
+#[test]
+fn a_stats_reply_stores_the_sections_and_opens_context_when_it_was_asked_for() {
+    let mut app = AppState::default();
+    // Asked while loading: the flag is set, the modal waits.
+    app.usage.status = agent::StatsStatus::Loading;
+    handle_command(&mut app, Command::Context);
+    assert!(app.context_modal_requested);
+    let e = reply(
+        &mut app,
+        json!({"apiUsage":{"totalCost":1.0,"totalInputTokens":100,"requestCount":1},
+               "contextWindow":1000,"estimatedUsed":250,"utilizationPercent":25}),
+    );
+    assert!(e.requests_repaint());
+    assert_eq!(app.open_modal, ModalId::Context, "the reply opened it");
+    assert!(!app.context_modal_requested, "the flag is spent");
+    let titles: Vec<&str> = app.stats_body.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(
+        titles.first(),
+        Some(&"Context"),
+        "the sections are stored for the modal"
+    );
+    assert_eq!(app.stats_body[0].rows[1].value, "250 (25%)");
+}
+
+#[test]
+fn a_stats_reply_with_nothing_requested_opens_nothing() {
+    let mut app = AppState::default();
+    app.refresh_stats();
+    reply(
+        &mut app,
+        json!({"apiUsage":{"totalCost":1.0},"contextWindow":1000}),
+    );
+    assert_eq!(app.open_modal, ModalId::None);
+}

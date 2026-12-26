@@ -33,6 +33,159 @@ pub fn cache_hit_rate(input: u64, cached: u64) -> String {
     format!("{pct:.0}%")
 }
 
+/// A single label/value pair in a stats table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatRow {
+    pub label: String,
+    pub value: String,
+}
+
+/// A titled group of label/value rows, rendered as a two-column table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatSection {
+    pub title: String,
+    pub rows: Vec<StatRow>,
+}
+
+fn row(label: &str, value: impl Into<String>) -> StatRow {
+    StatRow {
+        label: label.into(),
+        value: value.into(),
+    }
+}
+
+fn ju64(v: Option<&Value>, key: &str) -> u64 {
+    v.and_then(|v| v.get(key))
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+/// The recorded cost, as rows at the end of the API usage section -
+/// naming its limits: "known expenditure" when partial, "cost" when
+/// not; and a row for each limit.
+impl Expenditure {
+    fn append_to(self, mut rows: Vec<StatRow>) -> Vec<StatRow> {
+        rows.push(row(
+            if self.partial() {
+                "known expenditure"
+            } else {
+                "cost"
+            },
+            format!("${:.4}", self.total),
+        ));
+        if self.unpriced_requests() > 0 {
+            rows.push(row(
+                "unpriced requests",
+                self.unpriced_requests().to_string(),
+            ));
+        }
+        if self.history_incomplete() {
+            rows.push(row("usage history", "Incomplete"));
+        }
+        rows
+    }
+}
+
+/// A `getSessionStats` result as titled two-column sections for the
+/// Stats and Context modals. rho-egui's seven, in its order. A number
+/// rho did not send is a zero - an absent section still renders.
+pub fn stats_sections(result: &Value, expenditure: Expenditure) -> Vec<StatSection> {
+    let api = result.get("apiUsage");
+    let role = result.get("roleTokens");
+    let resolution = result.get("resolutionTokens");
+    let phase = result.get("phaseTokens");
+    let k = tokens;
+    let used = ju64(Some(result), "estimatedUsed");
+    let util = ju64(Some(result), "utilizationPercent");
+    vec![
+        StatSection {
+            title: "Context".into(),
+            rows: vec![
+                row("window", k(ju64(Some(result), "contextWindow"))),
+                row("used", format!("{} ({}%)", k(used), util)),
+                row("remaining", k(ju64(Some(result), "estimatedRemaining"))),
+                row(
+                    "completion reserve",
+                    k(ju64(Some(result), "completionReserve")),
+                ),
+            ],
+        },
+        StatSection {
+            title: "Session".into(),
+            rows: vec![
+                row("messages", ju64(Some(result), "messageCount").to_string()),
+                row(
+                    "entries",
+                    format!(
+                        "{} ({} on path, {} compacted)",
+                        ju64(Some(result), "entryCount"),
+                        ju64(Some(result), "pathEntryCount"),
+                        ju64(Some(result), "compactedEntryCount")
+                    ),
+                ),
+            ],
+        },
+        StatSection {
+            title: "Role tokens".into(),
+            rows: vec![
+                row("system", k(ju64(role, "system"))),
+                row("user", k(ju64(role, "user"))),
+                row("assistant", k(ju64(role, "assistant"))),
+                row("tool", k(ju64(role, "tool"))),
+            ],
+        },
+        StatSection {
+            title: "Resolution".into(),
+            rows: vec![
+                row("full", k(ju64(resolution, "full"))),
+                row("outlined", k(ju64(resolution, "outlined"))),
+                row("summarized", k(ju64(resolution, "summarized"))),
+                row("pinned", k(ju64(resolution, "pinned"))),
+            ],
+        },
+        StatSection {
+            title: "API usage".into(),
+            rows: expenditure.append_to(vec![
+                row("input", k(ju64(api, "totalInputTokens"))),
+                row("output", k(ju64(api, "totalOutputTokens"))),
+                row("cached", k(ju64(api, "totalCachedTokens"))),
+                row(
+                    "cache hit rate",
+                    cache_hit_rate(
+                        ju64(api, "totalInputTokens"),
+                        ju64(api, "totalCachedTokens"),
+                    ),
+                ),
+                row("total", k(ju64(api, "totalTokens"))),
+                row("requests", ju64(api, "requestCount").to_string()),
+            ]),
+        },
+        StatSection {
+            title: "Compaction".into(),
+            rows: vec![
+                row(
+                    "compaction tokens",
+                    k(ju64(Some(result), "compactionTokens")),
+                ),
+                row(
+                    "compacted entries",
+                    ju64(Some(result), "compactedEntryCount").to_string(),
+                ),
+            ],
+        },
+        StatSection {
+            title: "Phase tokens".into(),
+            rows: vec![
+                row("exploration", k(ju64(phase, "exploration"))),
+                row("execution", k(ju64(phase, "execution"))),
+                row("verification", k(ju64(phase, "verification"))),
+                row("conclusion", k(ju64(phase, "conclusion"))),
+                row("unclassified", k(ju64(phase, "unclassified"))),
+            ],
+        },
+    ]
+}
+
 /// Recorded cost and the limits of the most recent session statistics.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Expenditure {

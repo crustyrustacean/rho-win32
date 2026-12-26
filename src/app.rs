@@ -303,6 +303,9 @@ pub struct AppState {
     pub providers: Vec<agent::ProviderEntry>,
     pub sessions: Vec<agent::SessionEntry>,
     pub tools: Vec<agent::ToolEntry>,
+    /// The Stats and Context modals' body: the last stats reply, as
+    /// sections. Empty until one arrives (the modal says so).
+    pub stats_body: Vec<usage::StatSection>,
     pub roster_generation: u64,
     /// The generation for `getHistory`, bumped whenever the transcript is
     /// cleared, so a delayed history cannot reintroduce a previous branch.
@@ -355,6 +358,7 @@ impl Default for AppState {
             providers: Vec::new(),
             sessions: Vec::new(),
             tools: Vec::new(),
+            stats_body: Vec::new(),
             roster_generation: 0,
             history_generation: 0,
             branch_selected: None,

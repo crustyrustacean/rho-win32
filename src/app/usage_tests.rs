@@ -219,3 +219,157 @@ fn disconnect_ends_pending_stats_refresh() {
     app.handle_event(RhoEvent::Closed);
     assert_unknown(&app, "unavailable");
 }
+
+// ---- 10c(i): the Stats/Context body, as titled two-column sections --------
+
+use crate::app::usage::{Expenditure, StatRow, stats_sections};
+
+const FULL_STATS: &str = r#"{
+  "contextWindow": 200000, "estimatedUsed": 17000, "estimatedRemaining": 150000,
+  "completionReserve": 33000, "messageCount": 12, "entryCount": 40,
+  "pathEntryCount": 30, "compactedEntryCount": 10,
+  "roleTokens": {"system": 2000, "user": 9000, "assistant": 4000, "tool": 2000},
+  "resolutionTokens": {"full": 12000, "outlined": 3000, "summarized": 1000, "pinned": 1000},
+  "phaseTokens": {"exploration": 5000, "execution": 6000, "verification": 3000, "conclusion": 2000, "unclassified": 1000},
+  "compactionTokens": 8000,
+  "apiUsage": {"totalInputTokens": 91000, "totalOutputTokens": 2000, "totalCachedTokens": 3000,
+               "totalTokens": 93000, "requestCount": 5, "totalCost": 12.5,
+               "unpricedRequests": 2, "historyIncomplete": true}
+}"#;
+
+#[test]
+fn session_stats_are_seven_titled_sections_in_rho_eguis_order() {
+    let result: Value = serde_json::from_str(FULL_STATS).unwrap();
+    let ex = Expenditure::from_api_usage(result.get("apiUsage"));
+    let sections = stats_sections(&result, ex);
+    let titles: Vec<&str> = sections.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec![
+            "Context",
+            "Session",
+            "Role tokens",
+            "Resolution",
+            "API usage",
+            "Compaction",
+            "Phase tokens"
+        ]
+    );
+}
+
+#[test]
+fn context_section_compacts_and_shows_the_percent() {
+    let result: Value = serde_json::from_str(FULL_STATS).unwrap();
+    let sections = stats_sections(&result, Expenditure::default());
+    let ctx = &sections[0].rows;
+    assert_eq!(
+        ctx[0],
+        StatRow {
+            label: "window".into(),
+            value: "200.0k".into()
+        }
+    );
+    assert_eq!(
+        ctx[1],
+        StatRow {
+            label: "used".into(),
+            value: "17.0k (0%)".into()
+        },
+        "rho's utilisationPercent, as sent (0 here: not in the fixture)"
+    );
+    assert_eq!(
+        ctx[2],
+        StatRow {
+            label: "remaining".into(),
+            value: "150.0k".into()
+        }
+    );
+    assert_eq!(
+        ctx[3],
+        StatRow {
+            label: "completion reserve".into(),
+            value: "33.0k".into()
+        }
+    );
+}
+
+#[test]
+fn session_section_counts_entries_with_the_breakdown() {
+    let result: Value = serde_json::from_str(FULL_STATS).unwrap();
+    let sections = stats_sections(&result, Expenditure::default());
+    let s = &sections[1].rows;
+    assert_eq!(s[0].value, "12", "messages");
+    assert_eq!(s[1].value, "40 (30 on path, 10 compacted)");
+}
+
+#[test]
+fn api_usage_section_ends_with_the_expenditure_which_names_its_limits() {
+    let result: Value = serde_json::from_str(FULL_STATS).unwrap();
+    let ex = Expenditure::from_api_usage(result.get("apiUsage"));
+    let sections = stats_sections(&result, ex);
+    let api = &sections[4].rows;
+    let labels: Vec<&str> = api.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "input",
+            "output",
+            "cached",
+            "cache hit rate",
+            "total",
+            "requests",
+            "known expenditure",
+            "unpriced requests",
+            "usage history"
+        ]
+    );
+    // Partial: the cost row is "known expenditure", and both limits are rows.
+    assert_eq!(api[6].value, "$12.5000");
+    assert_eq!(api[7].value, "2");
+    assert_eq!(api[8].value, "Incomplete");
+    assert_eq!(api[3].value, "3%", "3000 of 91000");
+}
+
+#[test]
+fn a_complete_history_says_cost_and_adds_no_limit_rows() {
+    let result: Value = serde_json::from_str(
+        r#"{"apiUsage":{"totalInputTokens":100,"totalCachedTokens":50,"totalCost":1.0,"requestCount":1}}"#,
+    ).unwrap();
+    let ex = Expenditure::from_api_usage(result.get("apiUsage"));
+    let sections = stats_sections(&result, ex);
+    let api = &sections[4].rows;
+    let labels: Vec<&str> = api.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "input",
+            "output",
+            "cached",
+            "cache hit rate",
+            "total",
+            "requests",
+            "cost"
+        ]
+    );
+    assert_eq!(api[6].value, "$1.0000");
+    assert_eq!(api[3].value, "50%");
+    // Missing numbers are zeros, not errors: an absent section still renders.
+    assert_eq!(sections[0].rows[0].value, "0");
+}
+
+#[test]
+fn a_missing_role_block_renders_zeros_not_a_panic() {
+    let result: Value = serde_json::from_str("{}").unwrap();
+    let sections = stats_sections(&result, Expenditure::default());
+    assert_eq!(
+        sections[2].rows[0],
+        StatRow {
+            label: "system".into(),
+            value: "0".into()
+        }
+    );
+    assert_eq!(
+        sections[4].rows[3].value, "n/a",
+        "no input: cache hit rate is absent, not 0%"
+    );
+}

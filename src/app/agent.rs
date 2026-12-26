@@ -488,6 +488,13 @@ impl AppState {
                     ctx_window: ju64(Some(&result), "contextWindow"),
                     util: ju64(Some(&result), "utilizationPercent").min(255) as u8,
                 };
+                self.stats_body = super::usage::stats_sections(&result, self.usage.expenditure);
+                // Context asked for while loading: the reply opens it.
+                if self.context_modal_requested {
+                    self.context_modal_requested = false;
+                    self.open_modal = ModalId::Context;
+                    self.composer.blur();
+                }
                 Effects::one(Effect::Repaint)
             }
             RequestKind::ResumeSession { .. } => {
