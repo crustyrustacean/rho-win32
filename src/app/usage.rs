@@ -1,0 +1,162 @@
+//! The footer's arithmetic: tokens, cache hit rate, expenditure.
+//!
+//! Ported from rho-egui's `app/footer.rs` and `util/formatting.rs`.
+//! rho-egui had no unit tests for these - its `usage_tests` are state
+//! tests - so the tests here are written from the documented rules.
+#![forbid(unsafe_code)]
+
+use serde_json::Value;
+
+/// A token count for the footer: plain below a thousand, `k` above.
+pub fn tokens(n: u64) -> String {
+    if n < 1000 {
+        n.to_string()
+    } else {
+        format!("{:.1}k", n as f64 / 1000.0)
+    }
+}
+
+/// The share of input tokens served from cache. `n/a` when no input
+/// tokens have been recorded, so a provider with no prompt caching reads
+/// as *absent* rather than as a broken 0%. Some providers over-report
+/// cached tokens, so the value is clamped at 100%.
+pub fn cache_hit_rate(input: u64, cached: u64) -> String {
+    if input == 0 {
+        return "n/a".to_string();
+    }
+    let pct = (cached as f64 / input as f64 * 100.0).min(100.0);
+    format!("{pct:.0}%")
+}
+
+/// Recorded cost and the limits of the most recent session statistics.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Expenditure {
+    pub total: f64,
+    history_incomplete: bool,
+    unpriced_requests: u64,
+}
+
+impl Expenditure {
+    /// Read the `api` object of a `getSessionStats` result. A missing
+    /// payload reads as zero and complete - the state machine decides
+    /// whether that is *confirmed* (rho-egui's `missing_cost_is_not_a_
+    /// confirmed_zero`).
+    pub fn from_api_usage(api: Option<&Value>) -> Self {
+        Self {
+            total: api
+                .and_then(|a| a.get("totalCost"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
+            history_incomplete: api
+                .and_then(|a| a.get("historyIncomplete"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            unpriced_requests: api
+                .and_then(|a| a.get("unpricedRequests"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        }
+    }
+
+    /// Whether the figure is known to be less than the whole story.
+    pub fn partial(self) -> bool {
+        self.history_incomplete || self.unpriced_requests > 0
+    }
+
+    pub fn history_incomplete(self) -> bool {
+        self.history_incomplete
+    }
+
+    pub fn unpriced_requests(self) -> u64 {
+        self.unpriced_requests
+    }
+
+    /// The footer's words: four decimals, and ` (partial)` when partial.
+    pub fn footer(self) -> String {
+        let suffix = if self.partial() { " (partial)" } else { "" };
+        format!("${:.4}{suffix}", self.total)
+    }
+}
+
+#[cfg(test)]
+// Tests assert by name: that is what tests are for.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tokens_below_a_thousand_are_plain() {
+        assert_eq!(tokens(0), "0");
+        assert_eq!(tokens(999), "999");
+    }
+
+    #[test]
+    fn tokens_from_a_thousand_are_k_with_one_decimal() {
+        assert_eq!(tokens(1000), "1.0k");
+        assert_eq!(tokens(1500), "1.5k");
+        assert_eq!(tokens(2_500_000), "2500.0k");
+    }
+
+    #[test]
+    fn cache_hit_rate_is_na_with_no_input() {
+        // A provider with no prompt caching reads as absent, not as a broken 0%.
+        assert_eq!(cache_hit_rate(0, 0), "n/a");
+        assert_eq!(cache_hit_rate(0, 50), "n/a");
+    }
+
+    #[test]
+    fn cache_hit_rate_rounds_to_whole_percent() {
+        assert_eq!(cache_hit_rate(1000, 250), "25%");
+        assert_eq!(cache_hit_rate(3, 1), "33%");
+        assert_eq!(cache_hit_rate(1000, 0), "0%");
+    }
+
+    #[test]
+    fn cache_hit_rate_clamps_at_100_percent() {
+        // Some providers over-report cached tokens.
+        assert_eq!(cache_hit_rate(100, 150), "100%");
+        assert_eq!(cache_hit_rate(100, 100), "100%");
+    }
+
+    #[test]
+    fn expenditure_footer_has_four_decimals() {
+        let e = Expenditure::from_api_usage(Some(&json!({"totalCost": 0.0042})));
+        assert_eq!(e.footer(), "$0.0042");
+    }
+
+    #[test]
+    fn expenditure_footer_says_partial_when_history_is_incomplete() {
+        let e = Expenditure::from_api_usage(Some(
+            &json!({"totalCost": 1.5, "historyIncomplete": true}),
+        ));
+        assert!(e.partial());
+        assert_eq!(e.footer(), "$1.5000 (partial)");
+    }
+
+    #[test]
+    fn expenditure_footer_says_partial_when_requests_are_unpriced() {
+        let e =
+            Expenditure::from_api_usage(Some(&json!({"totalCost": 1.5, "unpricedRequests": 2})));
+        assert!(e.partial());
+        assert_eq!(e.footer(), "$1.5000 (partial)");
+    }
+
+    #[test]
+    fn expenditure_is_complete_by_default_and_from_a_missing_payload() {
+        assert!(!Expenditure::default().partial());
+        assert_eq!(Expenditure::default().footer(), "$0.0000");
+        assert!(!Expenditure::from_api_usage(None).partial());
+        assert_eq!(Expenditure::from_api_usage(None).footer(), "$0.0000");
+    }
+
+    #[test]
+    fn expenditure_reads_its_fields() {
+        let e = Expenditure::from_api_usage(Some(
+            &json!({"totalCost": 2.25, "historyIncomplete": true, "unpricedRequests": 7}),
+        ));
+        assert_eq!(e.total, 2.25);
+        assert_eq!(e.unpriced_requests(), 7);
+        assert!(e.history_incomplete());
+    }
+}

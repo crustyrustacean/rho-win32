@@ -29,6 +29,7 @@
 pub mod block;
 pub mod rpc;
 pub mod store;
+pub mod usage;
 
 /// The app's name, from `Cargo.toml` at compile time.
 pub const APP_NAME: &str = env!("CARGO_PKG_NAME");
