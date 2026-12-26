@@ -462,6 +462,7 @@ impl AppState {
             }
             RequestKind::ResumeSession { .. } => {
                 self.reset_roster();
+                self.clear_transcript();
                 self.current_model = jstr(Some(&result), "model");
                 self.current_cwd = jstr(Some(&result), "cwd");
                 self.push_block(ChatBlock::Info(format!(
@@ -564,6 +565,35 @@ impl AppState {
                 }
                 Effects::one(Effect::Repaint)
             }
+            RequestKind::GetHistory { generation, cursor } => {
+                if generation != self.history_generation {
+                    return Effects::none();
+                }
+                let inner = result.get("result").unwrap_or(&result);
+                match crate::app::history::blocks(inner, cursor.as_deref()) {
+                    Ok(history) => {
+                        // Restored history goes ABOVE the live turn; the
+                        // drafts move with their blocks.
+                        let offset = history.len();
+                        self.redirect_texts = std::mem::take(&mut self.redirect_texts)
+                            .into_iter()
+                            .map(|(index, draft)| (index + offset, draft))
+                            .collect();
+                        self.transcript.prepend_history(history);
+                    }
+                    Err(error) => return self.history_error(error),
+                }
+                Effects::one(Effect::Repaint)
+            }
+            RequestKind::Compact => {
+                self.push_block(ChatBlock::Info("✓ compacted".into()));
+                self.refresh_stats()
+            }
+            RequestKind::Clear => {
+                self.clear_transcript();
+                self.push_block(ChatBlock::Info("✓ conversation cleared".into()));
+                self.refresh_stats()
+            }
             _ => Effects::none(),
         }
     }
@@ -574,6 +604,7 @@ impl AppState {
     /// reply for the previous branch, still in flight, is dropped.
     pub(crate) fn clear_transcript(&mut self) {
         self.history_generation += 1;
+        self.redirect_texts.clear();
         self.transcript = super::store::Transcript::default();
     }
 

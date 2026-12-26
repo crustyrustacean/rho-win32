@@ -29,6 +29,18 @@ impl Transcript {
         self.blocks.push(block);
     }
 
+    /// Put restored history in front of the live turn.
+    pub fn prepend_history(&mut self, history: Vec<ChatBlock>) {
+        let live = std::mem::take(&mut self.blocks);
+        let offset = history.len();
+        self.blocks = history;
+        self.blocks.extend(live);
+        // The live indices moved by the length of what was prepended.
+        if let Some(i) = &mut self.untimed_reasoning {
+            *i += offset;
+        }
+    }
+
     /// The blocks, for layout and tests.
     pub fn blocks(&self) -> &[ChatBlock] {
         &self.blocks
@@ -185,6 +197,29 @@ impl Transcript {
 mod tests {
     use super::*;
     use crate::app::block::{ApprovalResolution, ChatBlock, ToolStatus};
+
+    #[test]
+    fn prepend_history_puts_restored_blocks_above_the_live_turn() {
+        let mut t = Transcript::default();
+        t.push(ChatBlock::User("new turn".into()));
+        t.prepend_history(vec![
+            ChatBlock::User("restored".into()),
+            ChatBlock::Response {
+                text: "answer".into(),
+                expanded: false,
+            },
+        ]);
+        let texts: Vec<&str> = t
+            .blocks()
+            .iter()
+            .map(|b| match b {
+                ChatBlock::User(u) => u.as_str(),
+                ChatBlock::Response { text, .. } => text.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(texts, ["restored", "answer", "new turn"]);
+    }
 
     fn tool_names(t: &Transcript) -> Vec<(String, String)> {
         t.blocks()

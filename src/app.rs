@@ -35,6 +35,9 @@ pub mod usage;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod history_state_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod model_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -292,6 +295,9 @@ pub struct AppState {
     pub branch_name_input: String,
     /// Which modal panel is open, if any.
     pub open_modal: agent::ModalId,
+    /// In-flight redirect-message drafts, by transcript block index. A
+    /// repaint keeps what the user typed into an approval's redirect box.
+    pub redirect_texts: std::collections::HashMap<usize, String>,
     /// The transcript: the chat's blocks.
     pub transcript: store::Transcript,
     /// The next request id. Ids are never reused within a session.
@@ -321,6 +327,7 @@ impl Default for AppState {
             branch_selected: None,
             branch_name_input: String::new(),
             open_modal: agent::ModalId::None,
+            redirect_texts: std::collections::HashMap::new(),
             transcript: store::Transcript::default(),
             next_id: 0,
         }
