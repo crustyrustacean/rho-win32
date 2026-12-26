@@ -21,6 +21,7 @@
 mod support;
 
 use support::App;
+use support::id_of;
 use support::win;
 
 /// The harness testing itself, on THIS app: the capture is the client
@@ -28,6 +29,77 @@ use support::win;
 /// window has painted FROM STATE - its title has left the bootstrap
 /// caption. A launch bug would fail every scenario; this one fails
 /// first, and says so.
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn the_data_panels_open_from_the_menu_and_show_what_rho_replied() {
+    support::run(
+        "panels: each roster panel opens from its menu command and shows the reply, parsed",
+        || {
+            use rho_win32::app::Command;
+            let mut app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            let panel = |app: &mut App,
+                         command: Command,
+                         title: &str,
+                         must_show: &[&str]|
+             -> support::Result<()> {
+                app.command(id_of(command));
+                app.wait_text(&format!("@modal\n{title}\n"))?;
+                let shown = app.visible_text();
+                for needle in must_show {
+                    assert!(
+                        shown.contains(needle),
+                        "{title} shows {needle:?}: {shown:?}"
+                    );
+                }
+                app.key(0x1B);
+                // The composer is back (a panel blurs it), and no panel.
+                app.wait_text("@composer")?;
+                assert!(
+                    !app.visible_text().contains("@modal"),
+                    "{title} closed by Escape"
+                );
+                Ok(())
+            };
+            panel(
+                &mut app,
+                Command::Providers,
+                "Providers",
+                &["mock ✓ [active, external]", "offline ✗"],
+            )?;
+            panel(
+                &mut app,
+                Command::ListSessions,
+                // rho-egui's title for the session list.
+                "Resume session",
+                // Each row is a button: it resumes that session.
+                &["C:/sessions/s1.jsonl]", "C:/sessions/s2.jsonl]"],
+            )?;
+            panel(
+                &mut app,
+                Command::Tools,
+                "Tools (1)",
+                &["read_file    risk: read", "Read a file", "\"path\""],
+            )?;
+            // rho-egui pluralises: one branch reads "1 branch."
+            panel(
+                &mut app,
+                Command::Branches,
+                "Branches",
+                &["1 branch.", "[Rename]", "[Fork]"],
+            )?;
+            panel(&mut app, Command::Stats, "Session stats", &["$0.0123"])?;
+            panel(
+                &mut app,
+                Command::Context,
+                "Context management",
+                &["[Compact]", "[Clear]", "[New Session]"],
+            )?;
+            Ok(())
+        },
+    );
+}
+
 #[test]
 #[ignore]
 fn harness_capture_is_the_client_area() {

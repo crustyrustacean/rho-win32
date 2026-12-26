@@ -12,6 +12,9 @@
 //!   listModels      -> two models, one current
 //!   getSessionStats -> a priced, complete expenditure
 //!   listBranches    -> one active branch
+//!   listProviders   -> two: `mock` (active, external, reachable) and `offline`
+//!   listSessions    -> two sessions, newest first as rho sends them
+//!   listTools       -> one tool, with a schema
 //!   getHistory      -> empty
 //!   prompt          -> the scripted turn: agent/start, reasoning, a
 //!                      tool call and its result, the answer, agent/end
@@ -57,6 +60,20 @@ pub fn reply(line: &str) -> Option<Vec<String>> {
         "listBranches" => {
             json!({"branches":[{"cursorId":"fake-cursor-1","name":null,"active":true}]})
         }
+        // The three rosters, in rho's wire shapes (rho-protocol types.rs,
+        // camelCase): a fake with the wrong keys lies to every e2e.
+        "listProviders" => json!({"providers":[
+            {"name":"mock","isExternal":true,"reachable":true,"active":true},
+            {"name":"offline","isExternal":false,"reachable":false,"active":false}
+        ]}),
+        "listSessions" => json!({"sessions":[
+            {"path":"C:/sessions/s1.jsonl","mtimeSecs":1_700_000_000,"sizeKb":12,"entryCount":40},
+            {"path":"C:/sessions/s2.jsonl","mtimeSecs":1_600_000_000,"sizeKb":4,"entryCount":3}
+        ]}),
+        "listTools" => json!({"tools":[
+            {"name":"read_file","description":"Read a file","risk":"read","parameters":{
+                "type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}
+        ]}),
         "getHistory" => json!({"cursorId":null,"entries":[]}),
         _ => json!({}),
     };

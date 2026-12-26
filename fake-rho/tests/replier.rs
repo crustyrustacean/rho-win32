@@ -11,6 +11,9 @@ fn every_request_is_answered_with_its_own_id() {
         r#"{"jsonrpc":"2.0","id":3,"method":"getSessionStats","params":{}}"#,
         r#"{"jsonrpc":"2.0","id":4,"method":"listBranches","params":{}}"#,
         r#"{"jsonrpc":"2.0","id":5,"method":"getHistory","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"listProviders","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"listSessions","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":8,"method":"listTools","params":{}}"#,
     ] {
         let out = reply(line).unwrap_or_else(|| panic!("no reply to {line}"));
         assert_eq!(out.len(), 1, "{line}: one reply, got {out:?}");
@@ -134,4 +137,45 @@ fn the_real_parser_reads_the_whole_turn() {
             "end:The function is empty.",
         ]
     );
+}
+
+/// The three roster replies, in rho's own wire shapes (rho-protocol
+/// `types.rs`, camelCase): a fake that speaks the wrong keys passes
+/// against itself and lies to every e2e after it - which is how
+/// `tool/result` was first written wrong.
+#[test]
+fn the_roster_replies_speak_rho_s_wire_keys() {
+    let one = |method: &str| {
+        let line = format!(r#"{{"jsonrpc":"2.0","id":9,"method":"{method}","params":{{}}}}"#);
+        let out = reply(&line).unwrap_or_else(|| panic!("no reply to {method}"));
+        let v: serde_json::Value = serde_json::from_str(&out[0]).unwrap();
+        v["result"].clone()
+    };
+    let providers = one("listProviders");
+    assert_eq!(providers["providers"][0]["name"], "mock", "{providers}");
+    for key in ["isExternal", "reachable", "active"] {
+        assert!(
+            providers["providers"][0].get(key).is_some(),
+            "listProviders: `{key}` missing - rho's ProviderEntry is camelCase: {providers}"
+        );
+    }
+    let sessions = one("listSessions");
+    assert_eq!(
+        sessions["sessions"][0]["path"], "C:/sessions/s1.jsonl",
+        "{sessions}"
+    );
+    for key in ["mtimeSecs", "sizeKb", "entryCount"] {
+        assert!(
+            sessions["sessions"][0].get(key).is_some(),
+            "listSessions: `{key}` missing - rho's SessionEntry is camelCase: {sessions}"
+        );
+    }
+    let tools = one("listTools");
+    assert_eq!(tools["tools"][0]["name"], "read_file", "{tools}");
+    for key in ["description", "risk", "parameters"] {
+        assert!(
+            tools["tools"][0].get(key).is_some(),
+            "listTools: `{key}` missing: {tools}"
+        );
+    }
 }
