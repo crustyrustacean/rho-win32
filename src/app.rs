@@ -38,6 +38,9 @@ pub mod usage;
 mod model_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod roster_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod stream_tests;
 #[cfg(test)]
 // Spec tests unwrap and expect: that is what tests are for.
@@ -276,6 +279,19 @@ pub struct AppState {
     pub steer_count: u32,
     /// When the current turn started, for the elapsed badge.
     pub working_start: Option<std::time::Instant>,
+    /// The branch roster (`listBranches`), and the generation that makes
+    /// a delayed reply harmless: a reply for an older generation is dropped.
+    pub branches: Vec<agent::BranchEntry>,
+    pub roster_generation: u64,
+    /// The generation for `getHistory`, bumped whenever the transcript is
+    /// cleared, so a delayed history cannot reintroduce a previous branch.
+    pub history_generation: u64,
+    /// The branch manager's selection and rename draft (UI state the
+    /// roster rules depend on: a background refresh must not eat a draft).
+    pub branch_selected: Option<String>,
+    pub branch_name_input: String,
+    /// Which modal panel is open, if any.
+    pub open_modal: agent::ModalId,
     /// The transcript: the chat's blocks.
     pub transcript: store::Transcript,
     /// The next request id. Ids are never reused within a session.
@@ -299,6 +315,12 @@ impl Default for AppState {
             working_state: String::new(),
             steer_count: 0,
             working_start: None,
+            branches: Vec::new(),
+            roster_generation: 0,
+            history_generation: 0,
+            branch_selected: None,
+            branch_name_input: String::new(),
+            open_modal: agent::ModalId::None,
             transcript: store::Transcript::default(),
             next_id: 0,
         }

@@ -18,6 +18,62 @@ use super::usage::{Expenditure, tokens};
 use super::{AppState, Effect, Effects};
 use serde_json::Value;
 
+/// One row of the branch manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchEntry {
+    pub cursor_id: String,
+    /// The user's name, or the short-id fallback.
+    pub label: String,
+    pub active: bool,
+    /// False when `label` is the short-id fallback rather than a
+    /// user-assigned name (noise in a title bar).
+    pub is_named: bool,
+}
+
+impl BranchEntry {
+    /// Build from one `listBranches` entry. `name` is null until the user
+    /// labels it; fall back to a short id so rows are never blank.
+    fn from_json(b: &Value) -> Self {
+        let cursor_id = jstr(Some(b), "cursorId");
+        let named = jstr_opt(Some(b), "name").filter(|n| !n.trim().is_empty());
+        BranchEntry {
+            label: named.clone().unwrap_or_else(|| short_id(&cursor_id)),
+            is_named: named.is_some(),
+            cursor_id,
+            active: jbool(Some(b), "active"),
+        }
+    }
+}
+
+/// The first eight characters of a cursor id.
+pub fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+/// Which in-window panel is open. The modals themselves are drawn by the
+/// floor; the app only says which one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ModalId {
+    #[default]
+    None,
+    Models,
+    Sessions,
+    Providers,
+    Tools,
+    Branches,
+    Context,
+    Stats,
+    Help,
+}
+
+/// What the branch manager asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchAction {
+    Fork,
+    Switch(String),
+    Name(String, String),
+}
+
 /// One row of the model picker. `is_current` is true only when BOTH the
 /// id and the provider match: a model id is shared across providers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,7 +228,10 @@ impl AppState {
                 if self.usage.status == StatsStatus::Loading {
                     self.reset_stats(StatsStatus::Unavailable);
                 }
-                Effects::none()
+                self.transcript
+                    .push(ChatBlock::Info("rho process exited.".into()));
+                self.stop_working();
+                Effects::one(Effect::Repaint)
             }
             RhoEvent::Usage {
                 input_tokens,
@@ -204,7 +263,26 @@ impl AppState {
                     Effects::none()
                 }
                 RequestKind::GetSessionStats => self.stats_failed(&error),
-                _ => Effects::none(),
+                // A stale generation is not an error for the user.
+                RequestKind::GetHistory { generation, .. } => {
+                    if generation == self.history_generation {
+                        self.history_error(&error)
+                    } else {
+                        Effects::none()
+                    }
+                }
+                RequestKind::ListBranches { generation, .. }
+                    if generation != self.roster_generation =>
+                {
+                    Effects::none()
+                }
+                _ => {
+                    self.push_block(ChatBlock::Info(format!(
+                        "⚠ {} failed: {error}",
+                        kind.name()
+                    )));
+                    Effects::one(Effect::Repaint)
+                }
             },
             // -- The agent stream, into the transcript --
             RhoEvent::AgentStart => {
@@ -382,8 +460,74 @@ impl AppState {
                 };
                 Effects::one(Effect::Repaint)
             }
-            RequestKind::ResumeSession { .. } | RequestKind::NewSession => {
+            RequestKind::ResumeSession { .. } => {
+                self.reset_roster();
+                self.current_model = jstr(Some(&result), "model");
+                self.current_cwd = jstr(Some(&result), "cwd");
+                self.push_block(ChatBlock::Info(format!(
+                    "↻ resumed session ({})",
+                    self.current_cwd
+                )));
+                let mut effects = Effects::none();
+                effects.extend(self.replace_session_stats());
+                effects.extend(self.request_roster(false));
+                effects
+            }
+            RequestKind::NewSession => {
+                self.reset_roster();
+                self.push_block(ChatBlock::Info("✓ new session".into()));
                 self.replace_session_stats()
+            }
+            RequestKind::Fork => {
+                // A fork registers a new cursor but leaves the active one
+                // alone, so the transcript on screen is still accurate.
+                self.push_block(ChatBlock::Info(
+                    "↳ forked a new branch (not active — switch to it to use it)".into(),
+                ));
+                self.request_roster(false)
+            }
+            RequestKind::NameBranch { .. } => {
+                // `name` is null when a blank name cleared the label.
+                let label = jstr_opt(Some(&result), "name");
+                self.push_block(ChatBlock::Info(match label {
+                    Some(name) => format!("✓ branch labelled “{name}”"),
+                    None => "✓ branch label cleared".into(),
+                }));
+                self.request_roster(false)
+            }
+            RequestKind::ListBranches {
+                generation,
+                open_manager,
+            } => {
+                if generation != self.roster_generation {
+                    return Effects::none();
+                }
+                self.branches = Self::branches_from_json(&result);
+                if open_manager {
+                    self.open_modal = ModalId::Branches;
+                }
+                if self.open_modal == ModalId::Branches {
+                    self.select_active_branch(open_manager);
+                }
+                Effects::one(Effect::Repaint)
+            }
+            RequestKind::SwitchBranch { .. } => {
+                let cursor_id = jstr(Some(&result), "cursorId");
+                self.clear_transcript();
+                self.push_block(ChatBlock::Info(format!(
+                    "↪ switched to branch {}",
+                    short_id(&cursor_id)
+                )));
+                self.roster_generation += 1;
+                // The switch reply already confirms the new active cursor.
+                for branch in &mut self.branches {
+                    branch.active = branch.cursor_id == cursor_id;
+                }
+                self.select_active_branch(false);
+                let mut effects = self.request_history(Some(cursor_id));
+                effects.extend(self.request_roster(false));
+                effects.extend(self.refresh_stats());
+                effects
             }
             RequestKind::GetState => {
                 self.current_model = jstr(Some(&result), "model");
@@ -423,6 +567,97 @@ impl AppState {
             _ => Effects::none(),
         }
     }
+
+    // -- History --
+
+    /// Empty the transcript. Bumps the history generation: a history
+    /// reply for the previous branch, still in flight, is dropped.
+    pub(crate) fn clear_transcript(&mut self) {
+        self.history_generation += 1;
+        self.transcript = super::store::Transcript::default();
+    }
+
+    /// Fetch the transcript for a branch from the session log.
+    pub(crate) fn request_history(&mut self, cursor: Option<String>) -> Effects {
+        let generation = self.history_generation;
+        Effects::one(self.send(RequestKind::GetHistory { generation, cursor }))
+    }
+
+    fn history_error(&mut self, error: &str) -> Effects {
+        self.push_block(ChatBlock::Info(format!(
+            "⚠ Could not restore history: {error}"
+        )));
+        Effects::one(Effect::Repaint)
+    }
+
+    // -- The branch roster --
+
+    pub fn active_branch(&self) -> Option<BranchEntry> {
+        self.branches.iter().find(|b| b.active).cloned()
+    }
+
+    /// A session replacement voids the roster: the next reply for the
+    /// OLD generation is dropped, the old rows and draft are gone now.
+    pub(crate) fn reset_roster(&mut self) {
+        self.roster_generation += 1;
+        self.branches.clear();
+        self.branch_selected = None;
+        self.branch_name_input.clear();
+    }
+
+    /// Point the manager's selection at the active branch. A background
+    /// refresh must not overwrite an in-progress edit, so the draft is
+    /// only reloaded when opening or when the selection changed.
+    fn select_active_branch(&mut self, opening: bool) {
+        let active = self.active_branch().filter(|b| !b.cursor_id.is_empty());
+        let id = active.as_ref().map(|b| b.cursor_id.clone());
+        if opening || self.branch_selected != id {
+            self.branch_selected = id;
+            self.branch_name_input = active
+                .filter(|b| b.is_named)
+                .map(|b| b.label)
+                .unwrap_or_default();
+        }
+    }
+
+    /// Fetch the roster. `open_manager` opens the branch manager when the
+    /// reply arrives (an explicit request); a background refresh does not.
+    pub fn request_roster(&mut self, open_manager: bool) -> Effects {
+        let generation = self.roster_generation;
+        Effects::one(self.send(RequestKind::ListBranches {
+            generation,
+            open_manager,
+        }))
+    }
+
+    /// The manager's Rename button: the draft, trimmed, for the selected
+    /// branch. None when nothing is selected (the button is disabled).
+    pub fn branch_action_rename(&self) -> Option<BranchAction> {
+        let id = self.branch_selected.as_deref()?;
+        let name = self.branch_name_input.trim().to_owned();
+        Some(BranchAction::Name(id.to_owned(), name))
+    }
+
+    /// Submit a branch action.
+    pub fn handle_branch_action(&mut self, action: BranchAction) -> Effects {
+        let kind = match action {
+            BranchAction::Fork => RequestKind::Fork,
+            BranchAction::Switch(id) => RequestKind::SwitchBranch { cursor_id: id },
+            BranchAction::Name(id, name) => RequestKind::NameBranch {
+                cursor_id: id,
+                name,
+            },
+        };
+        Effects::one(self.send(kind))
+    }
+
+    fn branches_from_json(result: &Value) -> Vec<BranchEntry> {
+        result
+            .get("branches")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().map(BranchEntry::from_json).collect())
+            .unwrap_or_default()
+    }
 }
 
 // -- JSON readers: a missing key reads as the type's zero, never a panic --
@@ -437,4 +672,16 @@ fn ju64(v: Option<&Value>, key: &str) -> u64 {
     v.and_then(|v| v.get(key))
         .and_then(Value::as_u64)
         .unwrap_or(0)
+}
+
+fn jbool(v: Option<&Value>, key: &str) -> bool {
+    v.and_then(|v| v.get(key))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+/// An optional string, telling absent/null from present-but-empty.
+fn jstr_opt(v: Option<&Value>, key: &str) -> Option<String> {
+    v.and_then(|v| v.get(key))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
