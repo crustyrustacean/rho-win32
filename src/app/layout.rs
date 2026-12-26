@@ -563,6 +563,12 @@ pub fn modal_rows_at(s: &super::AppState, now: u64) -> (Frame, Vec<Row>) {
             });
         }
     }
+    // Every panel ends with Close, as rho-egui's do - one button, in
+    // one place, so no panel can forget it. (Escape closes as well.)
+    rows.push(Row::Button {
+        label: "Close".into(),
+        action: Action::CloseModal,
+    });
     (Frame::None, rows)
 }
 

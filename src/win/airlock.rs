@@ -32,8 +32,8 @@ use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
     PostQuitMessage, SetWindowLongPtrW, SetWindowTextW, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND,
-    WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
-    WM_SETTINGCHANGE, WM_SIZE,
+    WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NCCREATE,
+    WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
 };
 use windows::core::HSTRING;
 
@@ -68,6 +68,11 @@ pub(super) struct WindowBundle {
 /// The harness's "what are you showing?" query (tests/support/win.rs
 /// spells the same number). A test hook, and the only one: it reads.
 pub(super) const MSG_QUERY_TEXT: u32 = WM_APP + 100;
+
+/// The harness's other question: "where is the open modal's row
+/// `wparam`?". Answered through the title as "x,y,w,h" in PHYSICAL
+/// pixels (the renderer's DIPs at its DPI), or "none".
+pub(super) const MSG_QUERY_MODAL_RECT: u32 = WM_APP + 101;
 
 /// The bundle pointer parked in the window, recovered per message.
 ///
@@ -202,6 +207,10 @@ unsafe fn dispatch(
             on_wheel(hwnd, wparam);
             Ok(LRESULT(0))
         }
+        WM_LBUTTONDOWN => {
+            on_lbutton_down(hwnd, lparam);
+            Ok(LRESULT(0))
+        }
         WM_SETTINGCHANGE => {
             on_setting_change(hwnd, lparam);
             // Must always reach the default procedure: every window in the
@@ -219,6 +228,17 @@ unsafe fn dispatch(
                 // SAFETY: plain Win32 call; the HSTRING lives for the call.
                 let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(shown)) };
             }
+            Ok(LRESULT(0))
+        }
+        MSG_QUERY_MODAL_RECT => {
+            let i = wparam.0;
+            let answer = bundle(hwnd)
+                .with_bundle(|b| b.renderer.modal_row_rect_px(hwnd, i))
+                .flatten()
+                .map(|(x, y, w, h)| format!("{x},{y},{w},{h}"))
+                .unwrap_or_else(|| "none".to_owned());
+            // SAFETY: plain Win32 call; the HSTRING lives for the call.
+            let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(answer)) };
             Ok(LRESULT(0))
         }
         bridge::MSG_RHO_LINE => {
@@ -549,11 +569,33 @@ fn decide(hwnd: HWND, ask: impl FnOnce(&mut AppState) -> Effects) {
 
 /// The renderer's DPI, copied out through the bundle: what turns a client
 /// pixel into a `Point` in DIPs.
-#[allow(dead_code, reason = "px_to_dip's caller; lands with the pointer arm")]
 fn dpi_at(hwnd: HWND) -> (f32, f32) {
     bundle(hwnd)
         .with_bundle(|b| b.renderer.dpi(hwnd))
         .unwrap_or((96.0, 96.0))
+}
+
+/// `WM_LBUTTONDOWN`: the left button went down. lParam's LOWORD/HIWORD are
+/// the client coordinates in physical pixels - signed, so a drag that
+/// starts left of the window still reports where. Converted to DIPs and
+/// asked of the renderer: which modal row, if any, is under the point -
+/// resolved to the action of the row THAT WAS DRAWN. The app decides
+/// what the action does; nothing is under the point, nothing happens.
+/// (A click on the transcript or the composer is not routed yet.)
+fn on_lbutton_down(hwnd: HWND, lparam: LPARAM) {
+    let x = lparam.0 as u16 as i16 as i32;
+    let y = (lparam.0 >> 16) as u16 as i16 as i32;
+    let dpi = dpi_at(hwnd);
+    let at = px_to_dip(x, y, dpi);
+    let effects = bundle(hwnd)
+        .with_bundle(|b| {
+            let action = b.renderer.modal_click(at)?;
+            Some(app::handle_action(&mut b.state, action))
+        })
+        .flatten();
+    if let Some(effects) = effects {
+        act(hwnd, effects);
+    }
 }
 
 /// The window title is a pure function of the state (`app::title_text`);

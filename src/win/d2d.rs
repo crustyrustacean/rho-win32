@@ -94,6 +94,21 @@ const MODAL_PAD: f32 = 12.0;
 /// window.
 const MODAL_MAX_W: f32 = 560.0;
 
+/// Which modal row a click at `x`, `y` (DIPs, client coordinates) is
+/// on: the button or input whose rect contains the point - left and top
+/// edges inclusive, right and bottom exclusive, so two buttons that
+/// share a line have a gap that is nobody's. Text rows are not
+/// clickable and never match. None when nothing does.
+fn modal_hit(rows: &[FlatRow], x: f32, y: f32) -> Option<usize> {
+    rows.iter().position(|r| {
+        matches!(r.kind, RowKind::Button | RowKind::Input)
+            && x >= r.rect.left
+            && x < r.rect.right
+            && y >= r.rect.top
+            && y < r.rect.bottom
+    })
+}
+
 /// Where the modal card goes: centred horizontally, inset by the page
 /// margin, top at the body's top plus a margin - and never past the
 /// body's bottom. A card taller than the body is clipped by the draw;
@@ -237,9 +252,13 @@ pub(super) struct D2dRenderer {
     flat: Vec<FlatRow>,
     /// The modal's rows, laid out and placed - the same shape as the
     /// transcript's - and the card they sit on. Empty when none is open.
+    /// `modal_rows` is the list they were built from, kept so a click
+    /// resolves to the action that was DRAWN, not to whatever the app's
+    /// state says now.
     modal_flat: Vec<FlatRow>,
     modal_text: Vec<IDWriteTextLayout>,
     modal_card: Option<D2D_RECT_F>,
+    modal_rows: Vec<app::layout::Row>,
     /// The transcript's total height, in DIPs.
     content_height: f32,
     /// The window's height at the last layout, in DIPs.
@@ -284,6 +303,7 @@ struct Taken {
     modal_flat: Vec<FlatRow>,
     modal_text: Vec<IDWriteTextLayout>,
     modal_card: Option<D2D_RECT_F>,
+    modal_rows: Vec<app::layout::Row>,
 }
 
 struct Target {
@@ -331,6 +351,7 @@ impl D2dRenderer {
             modal_flat: Vec::new(),
             modal_text: Vec::new(),
             modal_card: None,
+            modal_rows: Vec::new(),
             content_height: 0.0,
             window_h: 0.0,
             composer_format,
@@ -483,6 +504,7 @@ impl D2dRenderer {
         self.modal_flat.clear();
         self.modal_text.clear();
         self.modal_card = None;
+        self.modal_rows = frame.modal.clone();
         if frame.modal.is_empty() {
             return Ok(());
         }
@@ -764,6 +786,7 @@ impl D2dRenderer {
             modal_flat: std::mem::take(&mut self.modal_flat),
             modal_text: std::mem::take(&mut self.modal_text),
             modal_card: self.modal_card.take(),
+            modal_rows: std::mem::take(&mut self.modal_rows),
         };
         let scale = 96.0 / self.dpi(hwnd).0;
         let Some(target) = self.target.as_mut() else {
@@ -1004,6 +1027,7 @@ impl D2dRenderer {
         self.modal_flat = t.modal_flat;
         self.modal_text = t.modal_text;
         self.modal_card = t.modal_card;
+        self.modal_rows = t.modal_rows;
     }
 
     /// The transcript's laid-out height, in DIPs. Zero with no transcript.
@@ -1034,6 +1058,48 @@ impl D2dRenderer {
     #[cfg(test)]
     pub(super) fn frame_rect(&self, i: usize) -> Option<(app::layout::Frame, D2D_RECT_F)> {
         self.frame_rects.get(i).map(|f| (f.fill, f.rect))
+    }
+
+    /// The action for a click at `at` (DIPs, client coordinates) on the
+    /// open modal: the row the drawn rects say was hit, resolved to its
+    /// action FROM THE FRAME'S OWN ROW LIST - so what was drawn is what
+    /// is clicked, by construction, even if the app's state has moved
+    /// on since the paint. None with no modal open, or on nothing.
+    pub(super) fn modal_click(&self, at: app::Point) -> Option<app::layout::Action> {
+        let card = self.modal_card?;
+        // The body behind the card is not the card: a click there is
+        // nothing, which lets the floor decide what "outside" means.
+        if at.x < card.left || at.x >= card.right || at.y < card.top || at.y >= card.bottom {
+            return None;
+        }
+        let i = modal_hit(&self.modal_flat, at.x, at.y)?;
+        match self.modal_rows.get(i)? {
+            app::layout::Row::Button { action, .. } | app::layout::Row::Input { action, .. } => {
+                Some(action.clone())
+            }
+            app::layout::Row::Text(..) => None,
+        }
+    }
+
+    /// The drawn rect of the open modal's row `i`, in PHYSICAL pixels:
+    /// the row's DIPs scaled by the renderer's DPI. None with no modal
+    /// or no such row. For the harness, so a click lands where the row
+    /// was drawn; nothing in the app reads it.
+    pub(super) fn modal_row_rect_px(&self, hwnd: HWND, i: usize) -> Option<(i32, i32, i32, i32)> {
+        // usize::MAX asks for the row COUNT, as a 1x1 rect at the origin.
+        if i == usize::MAX {
+            return Some((self.modal_flat.len() as i32, 1, 1, 1));
+        }
+        let r = self.modal_flat.get(i)?.rect;
+        let (dx, dy) = self.dpi(hwnd);
+        let sx = dx / 96.0;
+        let sy = dy / 96.0;
+        Some((
+            (r.left * sx).round() as i32,
+            (r.top * sy).round() as i32,
+            ((r.right - r.left) * sx).round() as i32,
+            ((r.bottom - r.top) * sy).round() as i32,
+        ))
     }
 
     /// How many rows the last layout gave the modal.
@@ -1324,6 +1390,141 @@ mod transcript_tests {
         r.layout(&f, 400.0, 600.0).expect("layout");
         assert_eq!(r.modal_card(), None, "no modal, no card");
         assert_eq!(r.modal_counts(), 0);
+    }
+
+    #[test]
+    fn a_click_on_a_modal_button_finds_its_row_and_nothing_else_does() {
+        let rect = |l: f32, t: f32, r: f32, b: f32| D2D_RECT_F {
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+        };
+        let rows = vec![
+            FlatRow {
+                rect: rect(10.0, 10.0, 300.0, 26.0),
+                kind: RowKind::Text,
+                style: Style::Response,
+                text: Some(0),
+                label: None,
+            },
+            FlatRow {
+                rect: rect(10.0, 30.0, 80.0, 54.0),
+                kind: RowKind::Button,
+                style: Style::Button,
+                text: None,
+                label: None,
+            },
+            FlatRow {
+                rect: rect(88.0, 30.0, 150.0, 54.0),
+                kind: RowKind::Button,
+                style: Style::Button,
+                text: None,
+                label: None,
+            },
+            FlatRow {
+                rect: rect(10.0, 60.0, 300.0, 84.0),
+                kind: RowKind::Input,
+                style: Style::Button,
+                text: None,
+                label: None,
+            },
+        ];
+        // Inside each button, by its own rect.
+        assert_eq!(modal_hit(&rows, 40.0, 42.0), Some(1), "the first button");
+        assert_eq!(modal_hit(&rows, 120.0, 42.0), Some(2), "the second");
+        // The gap between two buttons on one line is nobody's.
+        assert_eq!(
+            modal_hit(&rows, 84.0, 42.0),
+            None,
+            "the gap between buttons"
+        );
+        // Text is not clickable, even inside its rect.
+        assert_eq!(modal_hit(&rows, 100.0, 18.0), None, "a text row");
+        // An input IS clickable: it takes the keyboard.
+        assert_eq!(modal_hit(&rows, 100.0, 72.0), Some(3), "the input");
+        // Edges: left/top inclusive, right/bottom exclusive.
+        assert_eq!(
+            modal_hit(&rows, 10.0, 30.0),
+            Some(1),
+            "the top-left corner is inside"
+        );
+        assert_eq!(
+            modal_hit(&rows, 80.0, 42.0),
+            None,
+            "the right edge is outside"
+        );
+        assert_eq!(
+            modal_hit(&rows, 40.0, 54.0),
+            None,
+            "the bottom edge is outside"
+        );
+    }
+
+    #[test]
+    fn a_click_resolves_to_the_action_of_the_row_that_was_drawn() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let mut f = frame_with(vec![]);
+        f.modal = vec![
+            Row::Text("Stats".into(), Style::Response),
+            Row::Button {
+                label: "Compact".into(),
+                action: Action::Compact,
+            },
+            Row::Button {
+                label: "Close".into(),
+                action: Action::CloseModal,
+            },
+        ];
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        let close = r.modal_row_rect(2).expect("the Close row");
+        let compact = r.modal_row_rect(1).expect("the Compact row");
+        let at = |rr: D2D_RECT_F| app::Point {
+            x: (rr.left + rr.right) / 2.0,
+            y: (rr.top + rr.bottom) / 2.0,
+        };
+        assert_eq!(
+            r.modal_click(at(close)),
+            Some(Action::CloseModal),
+            "the Close button, by its drawn rect"
+        );
+        assert_eq!(r.modal_click(at(compact)), Some(Action::Compact));
+        // On the text row, and outside the card: nothing.
+        assert_eq!(r.modal_click(app::Point { x: 2.0, y: 2.0 }), None);
+        // With no modal open: nothing, whatever the point.
+        let f = frame_with(vec![]);
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        assert_eq!(r.modal_click(at(close)), None, "no modal, no click");
+    }
+
+    /// The card bounds the click, not just the rows: with a row rect
+    /// that (by a layout bug) sticks out past the card, a click on the
+    /// part outside the card is nothing. Real geometry never overlaps
+    /// like this - which is why the first version of this test could not
+    /// see the guard: its "outside" point was outside every row too.
+    #[test]
+    fn a_click_outside_the_card_is_nothing_even_on_a_row_rect() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let mut f = frame_with(vec![]);
+        f.modal = vec![Row::Button {
+            label: "Close".into(),
+            action: Action::CloseModal,
+        }];
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        // Move the drawn row 200 DIPs left of the card, and make the
+        // click land on it there.
+        r.modal_flat[0].rect.left -= 200.0;
+        r.modal_flat[0].rect.right -= 200.0;
+        let rr = r.modal_flat[0].rect;
+        let at = app::Point {
+            x: (rr.left + rr.right) / 2.0,
+            y: (rr.top + rr.bottom) / 2.0,
+        };
+        assert!(
+            at.x < r.modal_card().expect("card").left,
+            "the point is off the card: {at:?}"
+        );
+        assert_eq!(r.modal_click(at), None, "outside the card, nothing");
     }
 
     #[test]

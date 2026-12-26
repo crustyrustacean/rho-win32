@@ -309,3 +309,67 @@ fn help_opens_a_panel_over_the_transcript_and_escape_closes_it() {
         Ok(())
     });
 }
+
+/// The mouse, on the panel: View > Help opens it, a click on the Close
+/// button's drawn rect closes it, and a click on the panel's text does
+/// nothing. The rect is the renderer's own - asked for through the
+/// harness's query, in pixels - so the click lands where the button was
+/// DRAWN, not where a test guesses.
+#[test]
+fn a_click_on_the_panels_close_button_closes_it_and_a_click_on_its_text_does_not() {
+    support::run(
+        "modals: a click on Close closes the panel; a click on its text does not",
+        || {
+            let mut app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            let help_id = match rho_win32::app::menu_items()
+                .position(|i| matches!(i.command, rho_win32::app::Command::Help))
+            {
+                Some(i) => i as u32 + 1,
+                None => return support::fail("Help is on the bar"),
+            };
+            app.command(help_id);
+            app.wait_text("@modal")?;
+            // The Close button is the modal's LAST row (every panel ends
+            // with it); its rect, from the renderer, in pixels. The rows
+            // are the lines AFTER "@modal" and before the status - here
+            // the help's, each one line, plus Close.
+            let shown = app.visible_text();
+            assert!(
+                shown.contains(
+                    "
+[Close]
+"
+                ),
+                "the panel ends with a Close button: {shown:?}"
+            );
+            let modal_rows = app.modal_row_count();
+            assert!(modal_rows >= 2, "rows: {modal_rows}");
+            let close_rect = match app.modal_row_rect(modal_rows - 1) {
+                Some(r) => r,
+                None => return support::fail("a Close row rect"),
+            };
+            // A click on the panel's TEXT (its title line, row 0) first:
+            // the panel stays.
+            let title_rect = match app.modal_row_rect(0) {
+                Some(r) => r,
+                None => return support::fail("a title row rect"),
+            };
+            app.click(title_rect.0 + 4, title_rect.1 + 4);
+            app.sync();
+            assert!(
+                app.visible_text().contains("@modal"),
+                "a click on the text leaves the panel open"
+            );
+            // Now Close, by its own rect.
+            let (x, y, w, h) = close_rect;
+            app.click(x + w / 2, y + h / 2);
+            app.sync();
+            app.wait_text("@composer")?;
+            let shown = app.visible_text();
+            assert!(!shown.contains("@modal"), "Close closed it: {shown:?}");
+            app.close()?;
+            Ok(())
+        },
+    );
+}

@@ -104,6 +104,26 @@ pub fn post(h: HWND, msg: u32, w: usize, l: isize) {
 /// own range, far from the floor's own messages.
 pub const MSG_QUERY_TEXT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 100;
 
+/// "Where is the open modal's row `i`?". The app answers the same way:
+/// the TITLE becomes "x,y,w,h" of the row's drawn rect, in PHYSICAL
+/// pixels, or "none". WM_APP + 101.
+pub const MSG_QUERY_MODAL_RECT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 101;
+
+/// The drawn rect, in physical pixels, of the open modal's row `i`:
+/// send the query, read the title. `None` when the app says none.
+pub fn query_modal_rect(h: HWND, i: usize) -> Option<(i32, i32, i32, i32)> {
+    // SAFETY: a message in the app's own range to a window of any
+    // process; the app's arm sets its title and returns 0.
+    let _ = unsafe { SendMessageW(h, MSG_QUERY_MODAL_RECT, Some(WPARAM(i)), None) };
+    let t = text(h);
+    let mut parts = t.split(',');
+    let mut n = || parts.next().and_then(|p| p.trim().parse::<i32>().ok());
+    match (n(), n(), n(), n()) {
+        (Some(a), Some(b), Some(c), Some(d)) => Some((a, b, c, d)),
+        _ => None,
+    }
+}
+
 /// What the window is showing, as the app reports it: send the query,
 /// read the title. Synchronous (`SendMessageW`), so the answer is the
 /// app's state AFTER every message the harness has posted so far.

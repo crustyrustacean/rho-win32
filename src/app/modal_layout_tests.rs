@@ -10,7 +10,17 @@ use serde_json::json;
 
 /// Everything the panel says, buttons included: text rows, button
 /// labels, input drafts - in order.
+/// The panel's content, WITHOUT its Close button: that every panel
+/// ends with one is `every_panel_ends_with_a_close_button`'s to say, and
+/// these tests are about what each panel shows.
 fn text(rows: &[Row]) -> Vec<&str> {
+    let rows = match rows.last() {
+        Some(Row::Button {
+            action: Action::CloseModal,
+            ..
+        }) => &rows[..rows.len() - 1],
+        _ => rows,
+    };
     rows.iter()
         .map(|r| match r {
             Row::Text(t, _) => t.as_str(),
@@ -326,10 +336,16 @@ fn stats_and_context_show_the_sections_context_adds_its_three_buttons() {
     assert!(t.contains("used    17.0k (9%)"));
     assert!(t.contains("API usage"));
     assert!(t.contains("cost    $1.0000"));
-    assert!(
-        !rows.iter().any(|r| matches!(r, Row::Button { .. })),
-        "Stats has no buttons"
-    );
+    // Stats has no buttons of its own - Close, which every panel has,
+    // is the only one.
+    let buttons: Vec<_> = rows
+        .iter()
+        .filter_map(|r| match r {
+            Row::Button { label, .. } => Some(label.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(buttons, ["Close"], "Stats: only Close");
 
     app.open_modal = ModalId::Context;
     let (_, rows) = modal_rows(&app);
@@ -341,7 +357,7 @@ fn stats_and_context_show_the_sections_context_adds_its_three_buttons() {
             _ => None,
         })
         .collect();
-    assert_eq!(labels, vec!["Compact", "Clear", "New Session"]);
+    assert_eq!(labels, vec!["Compact", "Clear", "New Session", "Close"]);
 }
 
 #[test]
@@ -551,4 +567,47 @@ fn typing_into_the_model_filter_and_branch_name_inputs_lands_in_the_fields() {
     assert_eq!(app.branch_name_input, "trunk");
     // And the composer is untouched the whole time: the modal owns the keys.
     assert_eq!(app.composer.text, "");
+}
+
+/// Every panel ends with a Close button, as rho-egui's do. The 10c(ii)
+/// commit SAID this and the code did not do it - found by the click e2e,
+/// which asked for the Close row's rect and got none. One button, at the
+/// end, whatever the panel; Escape still closes too.
+#[test]
+fn every_panel_ends_with_a_close_button() {
+    let ids = [
+        (ModalId::Help, "help"),
+        (ModalId::Providers, "providers"),
+        (ModalId::Tools, "tools"),
+        (ModalId::Stats, "stats"),
+        (ModalId::Context, "context"),
+    ];
+    for (id, name) in ids {
+        let app = AppState {
+            open_modal: id,
+            ..AppState::default()
+        };
+        let (_, rows) = modal_rows(&app);
+        let last = rows.last().expect("rows");
+        assert!(
+            matches!(last, Row::Button { label, action: Action::CloseModal } if label == "Close"),
+            "{name}: the last row is Close, got {last:?}"
+        );
+        let closes = rows
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    Row::Button {
+                        action: Action::CloseModal,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(closes, 1, "{name}: exactly one Close");
+    }
+    // And no modal, no button.
+    let app = AppState::default();
+    assert!(modal_rows(&app).1.is_empty());
 }

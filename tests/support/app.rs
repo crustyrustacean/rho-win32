@@ -380,6 +380,25 @@ impl App {
         win::key(self.hwnd, vk);
     }
 
+    /// The drawn rect of the open modal's row `i`, in physical pixels:
+    /// `(x, y, w, h)`. The renderer's own numbers, so a click lands where
+    /// the row was drawn.
+    pub fn modal_row_rect(&self, i: usize) -> Option<(i32, i32, i32, i32)> {
+        win::query_modal_rect(self.hwnd, i)
+    }
+
+    /// How many rows the open modal has, as drawn. Zero with none open.
+    pub fn modal_row_count(&self) -> usize {
+        win::query_modal_rect(self.hwnd, usize::MAX)
+            .map(|(n, ..)| n as usize)
+            .unwrap_or(0)
+    }
+
+    /// A left click at client coordinates, in physical pixels.
+    pub fn click(&self, x: i32, y: i32) {
+        win::click(self.hwnd, x, y);
+    }
+
     pub fn wheel(&self, notches: i16) {
         const WM_MOUSEWHEEL: u32 = 0x020A;
         let w = ((notches as i32) * 120) << 16;
