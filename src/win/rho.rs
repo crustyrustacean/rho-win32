@@ -116,12 +116,9 @@ impl Rho {
     }
 
     /// Write one line and flush. A broken pipe (rho exited) is an error
-    /// the caller reports; it is not retried.
-    #[allow(
-        dead_code,
-        reason = "the Effect::Send arm's call; lands with app/agent"
-    )]
-    pub(super) fn send(&mut self, line: &str) -> std::io::Result<()> {
+    /// the caller reports; it is not retried. `&self`: stdin is shared
+    /// with nothing, but the mutex makes the write atomic regardless.
+    pub(super) fn write(&self, line: &str) -> std::io::Result<()> {
         let mut stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
         writeln!(stdin, "{line}")?;
         stdin.flush()

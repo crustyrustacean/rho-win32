@@ -1,0 +1,216 @@
+//! The state machine over rho's events: usage, models, the transcript.
+//!
+//! Ported from rho-egui's `app.rs` handlers, with the fake agent removed:
+//! the app DECIDES (returns `Effect::Send(kind)`) and the floor writes.
+//! Every test drives it the way the floor does - inspect the effects,
+//! feed the reply back as the event the parser would produce.
+//!
+//! This file holds: the usage/stats half (`UsageState`, `StatsStatus`,
+//! `format_usage`, `refresh_stats`, the `GetSessionStats` response, the
+//! `Usage` event) and `handle_response`'s routing table. The transcript
+//! half (streaming, tool calls, approvals) lands on top of the same door.
+#![forbid(unsafe_code)]
+
+use super::block::ChatBlock;
+use super::rpc::{RequestKind, RhoEvent};
+use super::usage::{Expenditure, tokens};
+use super::{AppState, Effect, Effects};
+use serde_json::Value;
+
+/// Whether the session statistics are known.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StatsStatus {
+    Loading,
+    Available,
+    /// Nothing has been fetched, or the last fetch failed.
+    #[default]
+    Unavailable,
+}
+
+/// The footer's figures. Reset to zero on every session replacement -
+/// the previous session's numbers must never masquerade as current
+/// totals (rho-egui's R1).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsageState {
+    pub status: StatsStatus,
+    pub input: u64,
+    pub output: u64,
+    pub cached: u64,
+    pub expenditure: Expenditure,
+    pub ctx_used: u64,
+    pub ctx_window: u64,
+    pub util: u8,
+}
+
+impl UsageState {
+    /// The footer's one line, as rho-egui's `format_usage` built it.
+    pub fn footer(&self) -> String {
+        match self.status {
+            StatsStatus::Loading => return "Loading session statistics…".into(),
+            StatsStatus::Unavailable => return "Session statistics unavailable".into(),
+            StatsStatus::Available => {}
+        }
+        let context = match (self.ctx_used, self.ctx_window) {
+            (0, 0) => "unavailable".into(),
+            (used, 0) => format!("{} used", tokens(used)),
+            (used, window) => format!("{} / {} ({}%)", tokens(used), tokens(window), self.util),
+        };
+        format!(
+            "Input: {}    Output: {}    Cached: {}    Context: {context}    Session expenditure: {}",
+            tokens(self.input),
+            tokens(self.output),
+            tokens(self.cached),
+            self.expenditure.footer()
+        )
+    }
+}
+
+impl AppState {
+    /// The footer's text: what the status strip shows.
+    pub fn format_usage(&self) -> String {
+        self.usage.footer()
+    }
+
+    /// Refetch the statistics. Always sends. Figures that are not yet
+    /// known (or were lost) read as "loading" while the fetch is out;
+    /// figures that ARE known stay on screen until the answer replaces
+    /// them - a later failure can then never blank good figures.
+    pub fn refresh_stats(&mut self) -> Effects {
+        if self.usage.status == StatsStatus::Unavailable {
+            self.reset_stats(StatsStatus::Loading);
+        }
+        Effects::one(self.send(RequestKind::GetSessionStats))
+    }
+
+    /// Zero everything and set the status. The one door: a replacement
+    /// (resume/new), a failure, and the first fetch all go through it.
+    pub(crate) fn reset_stats(&mut self, status: StatsStatus) {
+        self.usage = UsageState {
+            status,
+            ..UsageState::default()
+        };
+    }
+
+    /// A stats fetch failed: the figures are unknown, and the user is
+    /// told IN THE TRANSCRIPT (rho-egui's choice, kept): a chat does not
+    /// interrupt with a box for a statistics hiccup.
+    fn stats_failed(&mut self, error: &str) -> Effects {
+        self.reset_stats(StatsStatus::Unavailable);
+        self.push_block(ChatBlock::Info(format!(
+            "⚠ Could not retrieve session statistics: {error}"
+        )));
+        Effects::one(Effect::Repaint)
+    }
+
+    /// Append a block, finalizing any live response first: a new block
+    /// after a streamed response means that response is done.
+    pub(crate) fn push_block(&mut self, block: ChatBlock) {
+        self.transcript.finalize_streaming_response();
+        self.transcript_push(block);
+    }
+
+    /// Append a block without touching the live response (streaming
+    /// deltas, which continue the live block, go through here).
+    fn transcript_push(&mut self, block: ChatBlock) {
+        self.transcript.push(block);
+    }
+
+    /// A session was replaced (resume or new): the old figures are
+    /// void, and new ones are requested.
+    pub(crate) fn replace_session_stats(&mut self) -> Effects {
+        self.reset_stats(StatsStatus::Loading);
+        self.refresh_stats()
+    }
+}
+
+impl AppState {
+    /// One protocol event. The state machine's front door: every event
+    /// from rho arrives here, whatever thread read it.
+    pub fn handle_event(&mut self, event: RhoEvent) -> Effects {
+        match event {
+            RhoEvent::Ready => {
+                self.connection = super::Connection::Ready;
+                Effects::none()
+            }
+            RhoEvent::Closed => {
+                self.connection = super::Connection::Closed;
+                // Any refresh in flight will never be answered.
+                if self.usage.status == StatsStatus::Loading {
+                    self.reset_stats(StatsStatus::Unavailable);
+                }
+                Effects::none()
+            }
+            RhoEvent::Usage {
+                input_tokens,
+                output_tokens,
+                cached_tokens,
+                cost,
+                context_used,
+                context_window,
+                utilization,
+            } => {
+                // A delta cannot establish the cumulative balance of a
+                // resumed session: only ADD to figures that are known.
+                if self.usage.status != StatsStatus::Available {
+                    return Effects::none();
+                }
+                self.usage.input += input_tokens;
+                self.usage.output += output_tokens;
+                self.usage.cached += cached_tokens;
+                self.usage.expenditure.total += cost;
+                self.usage.ctx_used = context_used;
+                self.usage.ctx_window = context_window;
+                self.usage.util = utilization;
+                Effects::one(Effect::Repaint)
+            }
+            RhoEvent::Response { kind, result } => self.handle_response(kind, result),
+            RhoEvent::RequestError { kind, error } => match kind {
+                RequestKind::ResumeSession { .. } | RequestKind::NewSession => {
+                    // A rejected replacement: the current figures stand.
+                    Effects::none()
+                }
+                RequestKind::GetSessionStats => self.stats_failed(&error),
+                _ => Effects::none(),
+            },
+            // The transcript half lands next: streaming, tools, approvals.
+            _ => Effects::none(),
+        }
+    }
+
+    /// An answer to one of our requests, routed by the kind that asked.
+    pub fn handle_response(&mut self, kind: RequestKind, result: Value) -> Effects {
+        match kind {
+            RequestKind::GetSessionStats => {
+                let api = result.get("apiUsage");
+                // A missing or invalid totalCost is NOT a confirmed zero.
+                if api
+                    .and_then(|v| v.get("totalCost"))
+                    .and_then(Value::as_f64)
+                    .is_none()
+                {
+                    return self.stats_failed("missing or invalid totalCost");
+                }
+                let ju64 = |v: Option<&Value>, k: &str| {
+                    v.and_then(|v| v.get(k))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                };
+                self.usage = UsageState {
+                    status: StatsStatus::Available,
+                    input: ju64(api, "totalInputTokens"),
+                    output: ju64(api, "totalOutputTokens"),
+                    cached: ju64(api, "totalCachedTokens"),
+                    expenditure: Expenditure::from_api_usage(api),
+                    ctx_used: ju64(Some(&result), "estimatedUsed"),
+                    ctx_window: ju64(Some(&result), "contextWindow"),
+                    util: ju64(Some(&result), "utilizationPercent").min(255) as u8,
+                };
+                Effects::one(Effect::Repaint)
+            }
+            RequestKind::ResumeSession { .. } | RequestKind::NewSession => {
+                self.replace_session_stats()
+            }
+            _ => Effects::none(),
+        }
+    }
+}

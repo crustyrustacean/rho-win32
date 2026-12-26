@@ -21,6 +21,11 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    /// Append a block.
+    pub fn push(&mut self, block: ChatBlock) {
+        self.blocks.push(block);
+    }
+
     /// The blocks, for layout and tests.
     pub fn blocks(&self) -> &[ChatBlock] {
         &self.blocks

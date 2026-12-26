@@ -30,7 +30,7 @@ use std::collections::HashMap;
 
 /// Everything the app sends, by kind. The kind is what the app reasons
 /// about; [`RequestKind::line`] is what goes on the wire.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestKind {
     // ── Fires: no id; the stream that follows is the answer ──────────
     /// Send the user's message. `steer` queues it for the current run
@@ -116,6 +116,11 @@ impl RequestKind {
         }
     }
 
+    /// The method name, for messages.
+    pub fn name(&self) -> &'static str {
+        self.wire().0
+    }
+
     /// Whether an answer object will come back, and so whether this
     /// needs an `id` and a `Pending` entry.
     pub fn expects_response(&self) -> bool {
@@ -135,6 +140,16 @@ impl RequestKind {
             json!({ "jsonrpc": "2.0", "method": method, "params": params }).to_string()
         }
     }
+}
+
+/// A request the app has decided to send: the kind (for the tests and
+/// the logs), the id (for routing the answer) and the exact line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub kind: RequestKind,
+    pub id: u64,
+    /// The JSON-RPC line, without the newline.
+    pub line: String,
 }
 
 /// The requests in flight, by id: what the app uses to route an answer.
@@ -204,6 +219,11 @@ pub enum RhoEvent {
     UnknownMethod {
         method: String,
     },
+    /// rho's stdout closed: it exited, or was never started. Never parsed
+    /// from a line - the floor raises it when the reader thread sees EOF -
+    /// but it is an event like the rest, so the state machine has ONE
+    /// front door for everything that comes from rho.
+    Closed,
 }
 
 /// Parse one stdout line into an event, routing answers through `pending`.

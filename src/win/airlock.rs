@@ -531,6 +531,28 @@ fn execute_one(hwnd: HWND, effect: Effect) {
         // The box pumps messages ([PAIN] #21]); it is safe because the
         // effect is owned data and no borrow is live here.
         Effect::Report(notice) => message::show(hwnd, &notice),
+        // Write the line. A child that is gone (or was never started) is
+        // a closed connection, reported as one - never a silent drop.
+        Effect::Send(request) => {
+            let written = bundle(hwnd).with_bundle(|b| match &b.rho {
+                Some(child) => child.write(&request.line),
+                None => Err(std::io::Error::other("rho is not running")),
+            });
+            // Two layers: the bundle door (`Option` - None is a window
+            // on its way out, nothing to report to) and the write
+            // (`io::Result`). A failed write is "not sent", and is said.
+            let failure = match written {
+                Some(Ok(())) | None => None,
+                Some(Err(e)) => Some(e.to_string()),
+            };
+            if let Some(reason) = failure {
+                let notice = app::Notice::error(
+                    "Send to rho",
+                    format!("Could not send {} to rho: {reason}.", request.kind.name()),
+                );
+                message::show(hwnd, &notice);
+            }
+        }
     }
 }
 

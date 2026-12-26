@@ -26,11 +26,17 @@
 
 // The sub-modules of the app: each is pure like this file, and each has
 // its own tests. `rpc.rs` is the protocol; the chat modules follow.
+pub mod agent;
 pub mod block;
 pub mod history;
 pub mod rpc;
 pub mod store;
 pub mod usage;
+
+#[cfg(test)]
+// Spec tests unwrap and expect: that is what tests are for.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod usage_tests;
 
 /// The app's name, from `Cargo.toml` at compile time.
 pub const APP_NAME: &str = env!("CARGO_PKG_NAME");
@@ -244,6 +250,12 @@ pub struct AppState {
     /// The requests in flight, by id (`rpc::Pending`): how an answer is
     /// routed back to the kind that asked.
     pub pending: rpc::Pending,
+    /// The footer's figures.
+    pub usage: agent::UsageState,
+    /// The transcript: the chat's blocks.
+    pub transcript: store::Transcript,
+    /// The next request id. Ids are never reused within a session.
+    next_id: u64,
 }
 
 impl Default for AppState {
@@ -254,6 +266,9 @@ impl Default for AppState {
             dpi: 96,
             connection: Connection::Starting,
             pending: rpc::Pending::default(),
+            usage: agent::UsageState::default(),
+            transcript: store::Transcript::default(),
+            next_id: 0,
         }
     }
 }
@@ -266,6 +281,9 @@ pub enum Effect {
     /// Show a notice to the user. Owned data ([PAIN] #21: the box pumps
     /// messages, so nothing may be borrowed across it).
     Report(Notice),
+    /// Write a request to rho. The floor owns the id counter and the
+    /// `Pending` entry; the app only says what to send.
+    Send(rpc::Request),
 }
 
 /// A handler's whole answer: zero or more [`Effect`]s, in execution order.
@@ -273,6 +291,11 @@ pub enum Effect {
 pub struct Effects(Vec<Effect>);
 
 impl Effects {
+    /// The effects, in execution order.
+    pub fn iter(&self) -> impl Iterator<Item = &Effect> {
+        self.0.iter()
+    }
+
     pub fn none() -> Self {
         Self(Vec::new())
     }
@@ -548,27 +571,27 @@ pub fn handle_line(s: &mut AppState, line: &str) -> Effects {
     let Some(event) = rpc::parse_line(line, &mut s.pending) else {
         return Effects::none();
     };
-    handle_event(s, event)
+    s.handle_event(event)
 }
 
-/// One protocol event. The state machine's front door: every event from
-/// rho arrives here, whatever thread read it.
-pub fn handle_event(s: &mut AppState, event: rpc::RhoEvent) -> Effects {
-    match event {
-        rpc::RhoEvent::Ready => {
-            s.connection = Connection::Ready;
-            Effects::none()
-        }
-        // The rest of the stream lands with the state machine's other
-        // arms (usage, models, the transcript).
-        _ => Effects::none(),
-    }
-}
-
-/// rho's stdout closed: the process exited, or was never started.
+/// rho's stdout closed: the process exited, or was never started. The
+/// same door as every other event from rho.
 pub fn handle_closed(s: &mut AppState) -> Effects {
-    s.connection = Connection::Closed;
-    Effects::none()
+    s.handle_event(rpc::RhoEvent::Closed)
+}
+
+impl AppState {
+    /// Decide to send a request: assign its id, remember the kind if an
+    /// answer will come back, build the line. The floor only writes it.
+    pub fn send(&mut self, kind: rpc::RequestKind) -> Effect {
+        self.next_id += 1;
+        let id = self.next_id;
+        if kind.expects_response() {
+            self.pending.insert(id, kind.clone());
+        }
+        let line = kind.line(id);
+        Effect::Send(rpc::Request { kind, id, line })
+    }
 }
 
 #[cfg(test)]
