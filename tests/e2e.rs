@@ -242,3 +242,70 @@ fn a_prompt_streams_a_whole_turn_into_the_transcript() {
         },
     );
 }
+
+/// The modals, as the floor draws them: View > Help opens a panel over
+/// the transcript, the panel's text is the app's own (`visible_text`
+/// carries it), and Escape closes it. And - the part only pixels can
+/// say - the panel is DRAWN: with it open, the centre of the client area
+/// is the card (the paper again), and the body beside it is the scrim,
+/// which is darker than the paper. On a desktop that cannot be captured
+/// the pixel half says so and the scenario rests on its state checks.
+#[test]
+fn help_opens_a_panel_over_the_transcript_and_escape_closes_it() {
+    support::run("modals: Help opens a drawn panel; Escape closes it", || {
+        let mut app = App::launch_fake(&[])?;
+        app.wait_title("Connected")?;
+        let help_id = match rho_win32::app::menu_items()
+            .position(|i| matches!(i.command, rho_win32::app::Command::Help))
+        {
+            Some(i) => i as u32 + 1,
+            None => return support::fail("Help is on the bar"),
+        };
+        assert!(rho_win32::app::command(help_id as u16).is_some());
+        // Is the desktop capturable at all? Decided BEFORE the panel
+        // opens, on the bare paper - so that a non-paper centre with
+        // the panel open can only mean the card is not drawn. (A
+        // sabotage that drew no card passed the first version of
+        // this scenario as "SKIPPED": it could not tell a locked
+        // desktop from a missing panel.)
+        win::top(app.hwnd);
+        let bare = win::capture(app.hwnd)
+            .ok()
+            .filter(|b| rho_win32::app::layout::known_papers().contains(&b.rgb(b.w / 2, b.h / 2)));
+        win::untop(app.hwnd);
+        app.command(help_id);
+        app.wait_text("@modal")?;
+        let shown = app.visible_text();
+        assert!(
+            shown.contains("Escape closes any open panel"),
+            "the help text is in the panel: {shown:?}"
+        );
+        if bare.is_some() {
+            // The card is drawn over the body: its centre is paper,
+            // and the body just left of it is scrim.
+            win::top(app.hwnd);
+            let bmp = win::capture(app.hwnd)?;
+            win::untop(app.hwnd);
+            let centre = bmp.rgb(bmp.w / 2, bmp.h / 2);
+            assert!(
+                rho_win32::app::layout::known_papers().contains(&centre),
+                "the panel's centre is the paper, so the card is drawn; got {centre:?}"
+            );
+            let scrim = bmp.rgb(8, bmp.h / 2);
+            let s = rho_win32::app::scrim(rho_win32::app::Rgba(centre.0, centre.1, centre.2, 255));
+            assert_eq!(
+                scrim,
+                (s.0, s.1, s.2),
+                "the body beside the card is the scrim"
+            );
+        } else {
+            eprintln!("  modals: the bare paper is not capturable; pixel check SKIPPED");
+        }
+        app.key(0x1B);
+        app.wait_text("@composer")?;
+        let shown = app.visible_text();
+        assert!(!shown.contains("@modal"), "Escape closed it: {shown:?}");
+        app.close()?;
+        Ok(())
+    });
+}

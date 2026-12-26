@@ -471,6 +471,23 @@ pub fn composer_text(s: &super::AppState) -> String {
     }
 }
 
+/// The modal card's rect - `(left, top, width, height)` in DIPs - for
+/// content `w x h` in a viewport `vw x vh`. Centred when it fits; when
+/// it does not, capped to the viewport less a margin, which leaves it
+/// at the margin - top-aligned, so a tall panel reads from its title.
+/// Never negative.
+pub fn modal_card(w: f32, h: f32, vw: f32, vh: f32) -> (f32, f32, f32, f32) {
+    let margin = 16.0;
+    let w = w.min((vw - 2.0 * margin).max(0.0));
+    let h = h.min((vh - 2.0 * margin).max(0.0));
+    // Capped, (vw - w)/2 is exactly the margin; so one expression does
+    // both. (An `if` here was dead logic: the two branches met at the
+    // cap, and no test could tell them apart.)
+    let left = ((vw - w) / 2.0).max(margin);
+    let top = ((vh - h) / 2.0).max(margin);
+    (left, top, w, h)
+}
+
 /// The open modal's content, as rows: `(frame, rows)` with no frame (a
 /// modal is its own panel). rho-egui's text, in its order. No modal
 /// open: no rows.

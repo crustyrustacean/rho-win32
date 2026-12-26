@@ -687,3 +687,31 @@ fn growing_the_viewport_until_the_bottom_is_in_view_resumes_following() {
     s.grew(300.0, 1300.0, 1000.0);
     assert_eq!(s.offset, 300.0, "at the bottom of the taller transcript");
 }
+
+// ---- 10d(2): the modal card's geometry ------------------------------------
+
+#[test]
+fn the_modal_card_is_centred_capped_and_inside_the_viewport() {
+    use crate::app::layout::modal_card;
+    // A short modal in a tall viewport: centred, at its content's height
+    // plus padding, and the panel's max width.
+    let (w, h, vw, vh) = (900.0, 200.0, 1200.0, 800.0);
+    let r = modal_card(w, h, vw, vh);
+    assert_eq!(r.0, (1200.0 - 900.0) / 2.0, "centred horizontally");
+    assert_eq!(r.1, (800.0 - 200.0) / 2.0, "centred vertically");
+    assert_eq!(r.2, 900.0);
+    assert_eq!(r.3, 200.0);
+    // Taller content than the viewport: capped, with a margin either side,
+    // and the card starts at the top margin - a tall panel scrolls, but
+    // from the top, never centred off-screen.
+    let r = modal_card(900.0, 5000.0, 1200.0, 800.0);
+    assert_eq!(r.1, 16.0, "top margin");
+    assert_eq!(r.3, 800.0 - 32.0, "capped to the viewport less margins");
+    // Wider content than the viewport: capped the same way.
+    let r = modal_card(3000.0, 200.0, 1200.0, 800.0);
+    assert_eq!(r.0, 16.0);
+    assert_eq!(r.2, 1200.0 - 32.0);
+    // A tiny viewport never yields a negative size.
+    let r = modal_card(900.0, 200.0, 10.0, 10.0);
+    assert!(r.2 >= 0.0 && r.3 >= 0.0, "{r:?}");
+}

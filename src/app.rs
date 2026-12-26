@@ -82,6 +82,16 @@ pub const APP_NAME: &str = env!("CARGO_PKG_NAME");
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
 
+/// The scrim behind a modal: the paper darkened toward black, so the
+/// transcript reads as behind the panel in every theme. A LIGHT paper
+/// (0xF0F0F0) goes to mid grey; the DARK paper (0x20) goes nearly
+/// black; alpha is untouched.
+pub fn scrim(paper: Rgba) -> Rgba {
+    let Rgba(r, g, b, a) = paper;
+    let d = |c: u8| (u16::from(c) * 35 / 100) as u8;
+    Rgba(d(r), d(g), d(b), a)
+}
+
 /// A named palette: every color the window draws with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
@@ -1060,6 +1070,26 @@ impl AppState {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_scrime_is_the_paper_at_a_third_and_keeps_alpha() {
+        assert_eq!(
+            scrim(Rgba(0xF0, 0xF0, 0xF0, 255)),
+            Rgba(0x54, 0x54, 0x54, 255),
+            "a light paper goes to mid grey"
+        );
+        assert_eq!(
+            scrim(Rgba(0x20, 0x20, 0x20, 255)),
+            Rgba(0x0B, 0x0B, 0x0B, 255),
+            "the dark paper goes nearly black"
+        );
+        assert_eq!(scrim(Rgba(255, 128, 0, 7)).3, 7, "alpha untouched");
+        assert_eq!(
+            scrim(Rgba(255, 128, 0, 255)),
+            Rgba(89, 44, 0, 255),
+            "each channel independently, truncated"
+        );
+    }
 
     #[test]
     fn visible_text_is_the_transcript_in_order_then_the_chrome() {

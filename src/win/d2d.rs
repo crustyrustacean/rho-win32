@@ -88,6 +88,30 @@ const COMPOSER_PAD: f32 = 8.0;
 /// header, the body, the status strip and its rule are all one of
 /// these; "as wide as the window" is `frame_width`, never an infinite
 /// edge ([PAIN] #52).
+/// The modal card's padding, in DIPs.
+const MODAL_PAD: f32 = 12.0;
+/// The modal card's greatest width, in DIPs: a panel, even on a wide
+/// window.
+const MODAL_MAX_W: f32 = 560.0;
+
+/// Where the modal card goes: centred horizontally, inset by the page
+/// margin, top at the body's top plus a margin - and never past the
+/// body's bottom. A card taller than the body is clipped by the draw;
+/// what fits is what shows.
+pub(super) fn modal_card(content_h: f32, width: f32, window_h: f32) -> D2D_RECT_F {
+    let card_w = (width - 2.0 * MARGIN).clamp(0.0, MODAL_MAX_W);
+    let left = ((width - card_w) / 2.0).max(MARGIN);
+    let top = HEADER_HEIGHT + MARGIN;
+    let body_bottom = window_h - STATUS_HEIGHT - COMPOSER_HEIGHT - MARGIN;
+    let bottom = (top + content_h + 2.0 * MODAL_PAD).min(body_bottom);
+    D2D_RECT_F {
+        left,
+        top,
+        right: left + card_w,
+        bottom: bottom.max(top),
+    }
+}
+
 fn band(frame_width: f32, top: f32, bottom: f32) -> D2D_RECT_F {
     D2D_RECT_F {
         left: 0.0,
@@ -128,6 +152,9 @@ pub(super) struct Frame {
     /// Whether that text is a draft (drawn in the ink) or a placeholder
     /// (drawn faint).
     composer_is_draft: bool,
+    /// The open modal's rows, as the app lays them out. Empty when no
+    /// modal is open.
+    modal: Vec<app::layout::Row>,
 }
 
 /// One block of the transcript as the floor draws it: a frame, then rows.
@@ -149,6 +176,7 @@ impl Frame {
             scroll_offset: 0.0,
             composer: Vec::new(),
             composer_is_draft: false,
+            modal: Vec::new(),
         }
     }
 }
@@ -170,6 +198,7 @@ pub(super) fn frame(state: &app::AppState) -> Frame {
         scroll_offset: state.scroll.resolved(),
         composer: app::layout::composer_text(state).encode_utf16().collect(),
         composer_is_draft: !state.composer.text.is_empty(),
+        modal: app::layout::modal_rows(state).1,
     }
 }
 
@@ -206,6 +235,11 @@ pub(super) struct D2dRenderer {
     /// Every row of the transcript with its rect, in row order, so
     /// draw() only iterates.
     flat: Vec<FlatRow>,
+    /// The modal's rows, laid out and placed - the same shape as the
+    /// transcript's - and the card they sit on. Empty when none is open.
+    modal_flat: Vec<FlatRow>,
+    modal_text: Vec<IDWriteTextLayout>,
+    modal_card: Option<D2D_RECT_F>,
     /// The transcript's total height, in DIPs.
     content_height: f32,
     /// The window's height at the last layout, in DIPs.
@@ -239,6 +273,19 @@ struct FrameRect {
 }
 
 // Brushes are created from the target and die with it.
+/// The renderer's per-frame vectors, taken out for the draw so that
+/// `&mut Target` can coexist with reading them (see `draw`).
+struct Taken {
+    flat: Vec<FlatRow>,
+    row_layouts: Vec<IDWriteTextLayout>,
+    frame_rects: Vec<FrameRect>,
+    status_layouts: Vec<IDWriteTextLayout>,
+    composer_layout: Option<IDWriteTextLayout>,
+    modal_flat: Vec<FlatRow>,
+    modal_text: Vec<IDWriteTextLayout>,
+    modal_card: Option<D2D_RECT_F>,
+}
+
 struct Target {
     rt: ID2D1HwndRenderTarget,
     header: ID2D1SolidColorBrush,
@@ -281,6 +328,9 @@ impl D2dRenderer {
             row_layouts: Vec::new(),
             frame_rects: Vec::new(),
             flat: Vec::new(),
+            modal_flat: Vec::new(),
+            modal_text: Vec::new(),
+            modal_card: None,
             content_height: 0.0,
             window_h: 0.0,
             composer_format,
@@ -421,7 +471,109 @@ impl D2dRenderer {
                 composer_h,
             )?);
         }
-        self.layout_rows(frame, width_dip)
+        self.layout_rows(frame, width_dip)?;
+        self.layout_modal(frame, width_dip)
+    }
+
+    /// Lays the open modal out: one layout per row, `place()` on a
+    /// single unframed block (the card is the frame, drawn by `draw`),
+    /// then the card - a pure function of the content's size and the
+    /// body. Empty when no modal is open.
+    fn layout_modal(&mut self, frame: &Frame, width_dip: f32) -> Result<()> {
+        self.modal_flat.clear();
+        self.modal_text.clear();
+        self.modal_card = None;
+        if frame.modal.is_empty() {
+            return Ok(());
+        }
+        let m = app::layout::Metrics::default();
+        let card_w = (width_dip - 2.0 * MARGIN).clamp(0.0, MODAL_MAX_W);
+        let text_w = (card_w - 2.0 * MODAL_PAD).max(0.0);
+        // SAFETY: plain DWrite calls; the factory and formats are live.
+        unsafe {
+            for row in &frame.modal {
+                let (text, max_w, max_h) = match row {
+                    app::layout::Row::Text(t, _) => (t.clone(), text_w, f32::MAX),
+                    app::layout::Row::Button { label, .. }
+                    | app::layout::Row::Input { draft: label, .. } => {
+                        (label.clone(), f32::MAX, m.button_h)
+                    }
+                };
+                self.modal_text.push(self.dwrite.CreateTextLayout(
+                    &text.encode_utf16().collect::<Vec<_>>(),
+                    &self.doc_format,
+                    max_w,
+                    max_h,
+                )?);
+            }
+        }
+        let mut heights = Vec::with_capacity(self.modal_text.len());
+        for l in &self.modal_text {
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            // SAFETY: out-pointer to an initialized local; layout is live.
+            unsafe { l.GetMetrics(&mut metrics) }?;
+            heights.push(metrics.height);
+        }
+        let rows: Vec<app::layout::Row> = frame.modal.clone();
+        let (placed, content_h) =
+            app::layout::place(&[(app::layout::Frame::None, rows.clone())], &heights, &m);
+        let placed = placed.into_iter().next().unwrap_or_default();
+        let card = modal_card(content_h, width_dip, self.window_h);
+        self.modal_card = Some(card);
+        let left = card.left + MODAL_PAD;
+        let mut btn_x = left;
+        let mut btn_top = f32::MIN;
+        for (ti, (row, p)) in rows.iter().zip(&placed).enumerate() {
+            if p.top != btn_top {
+                btn_x = left;
+                btn_top = p.top;
+            }
+            let top = card.top + MODAL_PAD + p.top;
+            let (kind, style, text) = match row {
+                app::layout::Row::Text(_, style) => (RowKind::Text, *style, Some(ti)),
+                _ => (RowKind::Button, app::layout::Style::Button, None),
+            };
+            let is_text = matches!(row, app::layout::Row::Text(_, _));
+            let is_input = matches!(row, app::layout::Row::Input { .. });
+            let r = if is_text {
+                D2D_RECT_F {
+                    left,
+                    top,
+                    right: left + text_w,
+                    bottom: top + p.height,
+                }
+            } else if is_input {
+                D2D_RECT_F {
+                    left,
+                    top,
+                    right: left + text_w,
+                    bottom: top + m.input_h,
+                }
+            } else {
+                let w = label_width(self.modal_text.get(ti))? + 2.0 * m.padding;
+                let r = D2D_RECT_F {
+                    left: btn_x,
+                    top,
+                    right: btn_x + w,
+                    bottom: top + m.button_h,
+                };
+                btn_x = r.right + m.row_gap;
+                r
+            };
+            let kind = if is_input { RowKind::Input } else { kind };
+            self.modal_flat.push(FlatRow {
+                rect: r,
+                kind,
+                style,
+                text,
+                label: if is_text {
+                    None
+                } else {
+                    self.modal_text.get(ti).cloned()
+                },
+            });
+        }
+        Ok(())
     }
 
     /// Builds one layout per text row, measures them, positions every
@@ -594,16 +746,34 @@ impl D2dRenderer {
         // somehow missing, the honest answer is "nothing drawn", not a
         // panic on the UI thread. (The lint does not allow unwrap here,
         // and it is right: a panic in WndProc takes the process down.)
-        let Some(layout) = self.layout.as_ref() else {
+        // The frame is taken out of the renderer for the draw: the rows
+        // need `&mut Target` (brush colors change per row), and a frame
+        // borrowed from `self` would conflict with it. Owned data, put
+        // back before returning.
+        let Some(layout) = self.layout.take() else {
             return Ok(());
         };
-        let Some(target) = self.target.as_ref() else {
+        // Rows and layouts for the draw, taken out so `target` (a
+        // mutable borrow of self) can coexist with reading them.
+        let taken = Taken {
+            flat: std::mem::take(&mut self.flat),
+            row_layouts: std::mem::take(&mut self.row_layouts),
+            frame_rects: std::mem::take(&mut self.frame_rects),
+            status_layouts: std::mem::take(&mut self.status_layouts),
+            composer_layout: self.composer_layout.take(),
+            modal_flat: std::mem::take(&mut self.modal_flat),
+            modal_text: std::mem::take(&mut self.modal_text),
+            modal_card: self.modal_card.take(),
+        };
+        let scale = 96.0 / self.dpi(hwnd).0;
+        let Some(target) = self.target.as_mut() else {
+            self.layout = Some(layout);
+            self.give_back(taken);
             return Ok(());
         };
 
         // The client size in DIPs: everything below is in DIPs, and the
         // body and the status strip meet at this line.
-        let scale = 96.0 / self.dpi(hwnd).0;
         let frame_height = pixels.height as f32 * scale;
         let frame_width = pixels.width as f32 * scale;
 
@@ -613,7 +783,7 @@ impl D2dRenderer {
         // GetMetrics can return an error, so it runs here, into owned
         // data ([PAIN] #35 - it used to `?` from inside the draw).
         let mut pane_sizes = Vec::with_capacity(self.status_layouts.len());
-        for pane in &self.status_layouts {
+        for pane in &taken.status_layouts {
             let mut m = DWRITE_TEXT_METRICS::default();
             // SAFETY: out-pointer to an initialized local; pane is live.
             unsafe { pane.GetMetrics(&mut m) }?;
@@ -652,9 +822,8 @@ impl D2dRenderer {
             target
                 .rt
                 .PushAxisAlignedClip(&body, D2D1_ANTIALIAS_MODE_ALIASED);
-            let m = app::layout::Metrics::default();
             let base_y = HEADER_HEIGHT + MARGIN - frame.scroll_offset;
-            for fr in &self.frame_rects {
+            for fr in &taken.frame_rects {
                 let fill = frame.palette.frame(fr.fill);
                 if fill.3 > 0 {
                     target.fill.SetColor(&color(fill));
@@ -671,73 +840,59 @@ impl D2dRenderer {
                     );
                 }
             }
-            for row in &self.flat {
-                let mut r = row.rect;
-                r.top += base_y;
-                r.bottom += base_y;
-                let ink = frame.palette.ink(row.style);
-                match row.kind {
-                    RowKind::Text => {
-                        target.row_ink.SetColor(&color(ink));
-                        if let Some(i) = row.text
-                            && let Some(l) = self.row_layouts.get(i)
-                        {
-                            target.rt.DrawTextLayout(
-                                Vector2 {
-                                    x: r.left,
-                                    y: r.top,
-                                },
-                                l,
-                                &target.row_ink,
-                                D2D1_DRAW_TEXT_OPTIONS_NONE,
-                            );
-                        }
-                    }
-                    RowKind::Button => {
-                        target.fill.SetColor(&color(frame.theme.paper));
-                        target.rt.FillRectangle(&r, &target.fill);
-                        target.row_ink.SetColor(&color(frame.palette.edge));
-                        target.rt.DrawRectangle(&r, &target.row_ink, 1.0, None);
-                        target.row_ink.SetColor(&color(ink));
-                        if let Some(l) = &row.label {
-                            target.rt.DrawTextLayout(
-                                Vector2 {
-                                    x: r.left + 8.0,
-                                    y: r.top + (r.bottom - r.top - m.button_h) / 2.0,
-                                },
-                                l,
-                                &target.row_ink,
-                                D2D1_DRAW_TEXT_OPTIONS_NONE,
-                            );
-                        }
-                    }
-                    RowKind::Input => {
-                        target.fill.SetColor(&color(frame.theme.paper));
-                        target.rt.FillRectangle(&r, &target.fill);
-                        target.row_ink.SetColor(&color(frame.palette.edge));
-                        target.rt.DrawRectangle(&r, &target.row_ink, 1.0, None);
-                        if let Some(l) = &row.label {
-                            target.row_ink.SetColor(&color(ink));
-                            target.rt.DrawTextLayout(
-                                Vector2 {
-                                    x: r.left + 8.0,
-                                    y: r.top + 4.0,
-                                },
-                                l,
-                                &target.row_ink,
-                                D2D1_DRAW_TEXT_OPTIONS_NONE,
-                            );
-                        }
-                    }
-                }
-            }
+            draw_rows(
+                target,
+                &taken.flat,
+                &taken.row_layouts,
+                &frame.palette,
+                frame.theme.paper,
+                base_y,
+            );
             target.rt.PopAxisAlignedClip();
+            // The modal, over everything in the body: the body dimmed,
+            // then the card, then its rows inside the card's clip.
+            if let Some(card) = taken.modal_card {
+                target.fill.SetColor(&color(app::scrim(frame.theme.paper)));
+                target.rt.FillRectangle(&body, &target.fill);
+                target.fill.SetColor(&color(frame.theme.paper));
+                target.rt.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: card,
+                        radiusX: 8.0,
+                        radiusY: 8.0,
+                    },
+                    &target.fill,
+                );
+                target.row_ink.SetColor(&color(frame.palette.edge));
+                target.rt.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: card,
+                        radiusX: 8.0,
+                        radiusY: 8.0,
+                    },
+                    &target.row_ink,
+                    1.0,
+                    None,
+                );
+                target
+                    .rt
+                    .PushAxisAlignedClip(&card, D2D1_ANTIALIAS_MODE_ALIASED);
+                draw_rows(
+                    target,
+                    &taken.modal_flat,
+                    &taken.modal_text,
+                    &frame.palette,
+                    frame.theme.paper,
+                    0.0,
+                );
+                target.rt.PopAxisAlignedClip();
+            }
             target.rt.DrawTextLayout(
                 Vector2 {
                     x: MARGIN,
                     y: HEADER_TOP,
                 },
-                layout,
+                &layout,
                 &target.ink,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
             );
@@ -766,7 +921,7 @@ impl D2dRenderer {
             };
             target.fill.SetColor(&color(frame.palette.edge));
             target.rt.DrawRectangle(&box_rect, &target.fill, 1.0, None);
-            if let Some(layout) = &self.composer_layout {
+            if let Some(layout) = &taken.composer_layout {
                 target.fill.SetColor(&color(if frame.composer_is_draft {
                     frame.palette.ink(app::layout::Style::User)
                 } else {
@@ -798,7 +953,7 @@ impl D2dRenderer {
                 .rt
                 .FillRectangle(&band(frame_width, strip_top, strip_top + 1.0), &target.ink);
             let mut x = MARGIN;
-            for (pane, (pane_w, pane_h)) in self.status_layouts.iter().zip(&pane_sizes) {
+            for (pane, (pane_w, pane_h)) in taken.status_layouts.iter().zip(&pane_sizes) {
                 if x + pane_w > frame_width - MARGIN {
                     break;
                 }
@@ -829,8 +984,26 @@ impl D2dRenderer {
                 }
                 return Err(e);
             }
+            // End of the mutable borrow of `target`: the restore below
+            // touches `self` again.
+            let _ = target;
         }
+        self.layout = Some(layout);
+        self.give_back(taken);
         Ok(())
+    }
+
+    /// Puts the taken vectors back after a draw. Nothing else runs
+    /// between take and give_back: the UI thread owns the renderer.
+    fn give_back(&mut self, t: Taken) {
+        self.flat = t.flat;
+        self.row_layouts = t.row_layouts;
+        self.frame_rects = t.frame_rects;
+        self.status_layouts = t.status_layouts;
+        self.composer_layout = t.composer_layout;
+        self.modal_flat = t.modal_flat;
+        self.modal_text = t.modal_text;
+        self.modal_card = t.modal_card;
     }
 
     /// The transcript's laid-out height, in DIPs. Zero with no transcript.
@@ -863,6 +1036,24 @@ impl D2dRenderer {
         self.frame_rects.get(i).map(|f| (f.fill, f.rect))
     }
 
+    /// How many rows the last layout gave the modal.
+    #[cfg(test)]
+    pub(super) fn modal_counts(&self) -> usize {
+        self.modal_flat.len()
+    }
+
+    /// The modal card's rect, when a modal is open.
+    #[cfg(test)]
+    pub(super) fn modal_card(&self) -> Option<D2D_RECT_F> {
+        self.modal_card
+    }
+
+    /// A modal row's rect, by row index.
+    #[cfg(test)]
+    pub(super) fn modal_row_rect(&self, i: usize) -> Option<D2D_RECT_F> {
+        self.modal_flat.get(i).map(|r| r.rect)
+    }
+
     /// Rebuilds the device-dependent half after device loss.
     pub(super) fn recreate(&mut self, hwnd: HWND) -> Result<()> {
         let Some(pixels) = client_px(hwnd)? else {
@@ -870,6 +1061,87 @@ impl D2dRenderer {
         };
         self.target = None;
         self.create_target(hwnd, pixels)
+    }
+}
+
+/// Draws laid-out rows: text in its style's ink, buttons and inputs
+/// as bordered boxes on the paper. One routine for the transcript and
+/// the modal - what they share is the row model. `base_y` is added to
+/// every row's top and bottom (the transcript scrolls; the modal does
+/// not). Brushes only, nothing created here ([PAIN] #35).
+fn draw_rows(
+    target: &mut Target,
+    rows: &[FlatRow],
+    layouts: &[IDWriteTextLayout],
+    palette: &app::layout::Palette,
+    paper: app::Rgba,
+    base_y: f32,
+) {
+    let m = app::layout::Metrics::default();
+    // SAFETY: target and brushes are live, and every layout was built
+    // at layout time; nothing here can fail ([PAIN] #35).
+    unsafe {
+        for row in rows {
+            let mut r = row.rect;
+            r.top += base_y;
+            r.bottom += base_y;
+            let ink = palette.ink(row.style);
+            match row.kind {
+                RowKind::Text => {
+                    target.row_ink.SetColor(&color(ink));
+                    if let Some(i) = row.text
+                        && let Some(l) = layouts.get(i)
+                    {
+                        target.rt.DrawTextLayout(
+                            Vector2 {
+                                x: r.left,
+                                y: r.top,
+                            },
+                            l,
+                            &target.row_ink,
+                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        );
+                    }
+                }
+                RowKind::Button => {
+                    target.fill.SetColor(&color(paper));
+                    target.rt.FillRectangle(&r, &target.fill);
+                    target.row_ink.SetColor(&color(palette.edge));
+                    target.rt.DrawRectangle(&r, &target.row_ink, 1.0, None);
+                    if let Some(l) = &row.label {
+                        target.row_ink.SetColor(&color(ink));
+                        target.rt.DrawTextLayout(
+                            // The label centred in the button's height.
+                            Vector2 {
+                                x: r.left + 8.0,
+                                y: r.top + (r.bottom - r.top - m.button_h) / 2.0,
+                            },
+                            l,
+                            &target.row_ink,
+                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        );
+                    }
+                }
+                RowKind::Input => {
+                    target.fill.SetColor(&color(paper));
+                    target.rt.FillRectangle(&r, &target.fill);
+                    target.row_ink.SetColor(&color(palette.edge));
+                    target.rt.DrawRectangle(&r, &target.row_ink, 1.0, None);
+                    if let Some(l) = &row.label {
+                        target.row_ink.SetColor(&color(ink));
+                        target.rt.DrawTextLayout(
+                            Vector2 {
+                                x: r.left + 8.0,
+                                y: r.top + 4.0,
+                            },
+                            l,
+                            &target.row_ink,
+                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -979,6 +1251,79 @@ mod transcript_tests {
         let mut f = Frame::chrome("h", vec![], app::DARK);
         f.transcript = blocks;
         f
+    }
+
+    #[test]
+    fn an_open_modal_is_laid_out_on_a_card_that_fits_the_body() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let mut f = frame_with(vec![]);
+        f.modal = vec![
+            Row::Text("Help".into(), Style::Response),
+            Row::Text(
+                "Enter sends, Shift+Enter is a newline.".into(),
+                Style::Response,
+            ),
+            Row::Button {
+                label: "Close".into(),
+                action: Action::CloseModal,
+            },
+        ];
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        assert_eq!(r.modal_counts(), 3, "the modal's rows are laid out");
+        let card = r.modal_card().expect("a card");
+        for i in 0..3 {
+            let rr = r.modal_row_rect(i).expect("row");
+            assert!(
+                rr.top >= card.top && rr.bottom <= card.bottom,
+                "row {i} inside the card: {rr:?} vs {card:?}"
+            );
+        }
+        let body_top = HEADER_HEIGHT;
+        let body_bottom = 600.0 - STATUS_HEIGHT - COMPOSER_HEIGHT;
+        assert!(
+            card.top >= body_top && card.bottom <= body_bottom,
+            "the card stays inside the body: {card:?}"
+        );
+        assert!(
+            card.left >= MARGIN && card.right <= 400.0 - MARGIN,
+            "the card keeps the page margin: {card:?}"
+        );
+        // On a wide window the card is a panel, centred and inset -
+        // not a column that happens to have a border.
+        let mut f = frame_with(vec![]);
+        f.modal = vec![Row::Text("Help".into(), Style::Response)];
+        r.layout(&f, 1000.0, 600.0).expect("layout");
+        let card = r.modal_card().expect("a card");
+        assert!(
+            card.left > MARGIN && card.right < 1000.0 - MARGIN,
+            "inset on a wide window: {card:?}"
+        );
+        let cx = (card.left + card.right) / 2.0;
+        assert!((cx - 500.0).abs() < 1.0, "centred: {card:?}");
+        assert!(
+            card.right - card.left <= 560.0 + 0.5,
+            "never wider than the cap: {card:?}"
+        );
+    }
+
+    #[test]
+    fn a_tall_modal_card_is_clipped_to_the_body_and_no_modal_means_no_card() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let mut f = frame_with(vec![]);
+        f.modal = (0..60)
+            .map(|i| Row::Text(format!("line {i}"), Style::Response))
+            .collect();
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        let card = r.modal_card().expect("a card");
+        let body_bottom = 600.0 - STATUS_HEIGHT - COMPOSER_HEIGHT;
+        assert!(
+            card.bottom <= body_bottom && card.top >= HEADER_HEIGHT,
+            "a tall card never paints over a strip: {card:?}"
+        );
+        let f = frame_with(vec![]);
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        assert_eq!(r.modal_card(), None, "no modal, no card");
+        assert_eq!(r.modal_counts(), 0);
     }
 
     #[test]
