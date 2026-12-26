@@ -895,6 +895,70 @@ pub fn command(id: u16) -> Option<Command> {
 
 /// A menu command or accelerator. Exit is platform work and never reaches
 /// here; nothing else is on the bar yet.
+/// A click on a modal's row - a button, say. What each does is
+/// rho-egui's: picking a model or a session sends and CLOSES; the
+/// Context buttons send and close; a branch action sends and KEEPS the
+/// manager open (switch, then rename, in one sitting); Close closes.
+/// Closing hands the keyboard back to the composer.
+pub fn handle_action(s: &mut AppState, action: layout::Action) -> Effects {
+    use layout::Action::*;
+    match action {
+        SetModel(qualified) => {
+            s.open_modal = agent::ModalId::None;
+            s.composer.refocus();
+            // rho's setModel takes ONE field: the provider-qualified id,
+            // "provider:model", sent whole (rho-protocol SetModelParams).
+            Effects::one(s.send(rpc::RequestKind::SetModel { model: qualified }))
+        }
+        ResumeSession(path) => {
+            s.open_modal = agent::ModalId::None;
+            s.composer.refocus();
+            Effects::one(s.send(rpc::RequestKind::ResumeSession { path }))
+        }
+        Compact => {
+            s.open_modal = agent::ModalId::None;
+            s.composer.refocus();
+            Effects::one(s.send(rpc::RequestKind::Compact))
+        }
+        Clear => {
+            s.open_modal = agent::ModalId::None;
+            s.composer.refocus();
+            Effects::one(s.send(rpc::RequestKind::Clear))
+        }
+        NewSession => {
+            s.open_modal = agent::ModalId::None;
+            s.composer.refocus();
+            Effects::one(s.send(rpc::RequestKind::NewSession))
+        }
+        Fork => s.handle_branch_action(agent::BranchAction::Fork),
+        SwitchBranch(id) => s.handle_branch_action(agent::BranchAction::Switch(id)),
+        RenameBranch => match s.branch_action_rename() {
+            Some(action) => s.handle_branch_action(action),
+            None => Effects::none(),
+        },
+        CloseModal => {
+            s.open_modal = agent::ModalId::None;
+            s.composer.refocus();
+            Effects::one(Effect::Repaint)
+        }
+        // Not a modal's: the transcript's own, which the floor routes by
+        // its own path (the approval buttons).
+        ExpandToggle(_) | Approve(_) | Deny(_) | Redirect(_) | ModelFilter | BranchName => {
+            Effects::none()
+        }
+    }
+}
+
+/// Text typed into one of the modals' inputs, appended to its field.
+pub fn handle_modal_input(s: &mut AppState, action: layout::Action, text: &str) -> Effects {
+    match action {
+        layout::Action::ModelFilter => s.model_filter.push_str(text),
+        layout::Action::BranchName => s.branch_name_input.push_str(text),
+        _ => return Effects::none(),
+    }
+    Effects::one(Effect::Repaint)
+}
+
 /// A menu item fired. What each one does is rho-egui's menu button's
 /// behaviour: some send a request and open on the reply (the reply has
 /// the rows), some open at once. Whatever opens takes the keyboard from

@@ -388,3 +388,167 @@ openrouter ✓ [active, external]
     app.open_modal = ModalId::None;
     assert!(!crate::app::visible_text(&app).contains("@modal"));
 }
+
+// ---- 10d(1): what a click on a modal row does ---------------------------
+
+/// The request kinds sent, by variant name (not their payloads).
+fn sent_kinds(e: &crate::app::Effects) -> Vec<String> {
+    e.iter()
+        .filter_map(|x| match x {
+            crate::app::Effect::Send(r) => {
+                let d = format!("{:?}", r.kind);
+                Some(d.split([' ', '{']).next().unwrap_or(&d).to_owned())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn first_request(e: &crate::app::Effects) -> crate::app::rpc::RequestKind {
+    e.iter()
+        .find_map(|x| match x {
+            crate::app::Effect::Send(r) => Some(r.kind.clone()),
+            _ => None,
+        })
+        .expect("a request")
+}
+
+#[test]
+fn picking_a_model_sends_set_model_and_closes() {
+    let mut app = AppState {
+        open_modal: ModalId::Models,
+        ..AppState::default()
+    };
+    let e = crate::app::handle_action(&mut app, Action::SetModel("anthropic:claude-opus".into()));
+    // The WHOLE qualified id in `model` - rho's setModel has one field.
+    assert_eq!(
+        first_request(&e),
+        crate::app::rpc::RequestKind::SetModel {
+            model: "anthropic:claude-opus".into()
+        }
+    );
+    assert_eq!(app.open_modal, ModalId::None);
+    assert!(
+        app.composer.focused,
+        "and the composer has the keyboard back"
+    );
+}
+
+#[test]
+fn picking_a_session_sends_resume_and_closes() {
+    let mut app = AppState {
+        open_modal: ModalId::Sessions,
+        ..AppState::default()
+    };
+    let e = crate::app::handle_action(&mut app, Action::ResumeSession("s.jsonl".into()));
+    assert_eq!(sent_kinds(&e), vec!["ResumeSession"]);
+    assert_eq!(app.open_modal, ModalId::None);
+    assert!(app.composer.focused);
+}
+
+#[test]
+fn context_buttons_send_compact_clear_new_session_and_close() {
+    for (action, name) in [
+        (Action::Compact, "Compact"),
+        (Action::Clear, "Clear"),
+        (Action::NewSession, "NewSession"),
+    ] {
+        let mut app = AppState {
+            open_modal: ModalId::Context,
+            ..AppState::default()
+        };
+        app.composer.blur();
+        let e = crate::app::handle_action(&mut app, action.clone());
+        assert_eq!(sent_kinds(&e), vec![name], "{name}");
+        assert_eq!(app.open_modal, ModalId::None, "{name} closes");
+        assert!(app.composer.focused, "{name}: keyboard back");
+    }
+}
+
+#[test]
+fn branch_buttons_send_and_keep_the_manager_open() {
+    // rho-egui: a branch action does NOT close the modal - switch, then
+    // rename, in one sitting.
+    let mut app = AppState {
+        open_modal: ModalId::Branches,
+        branches: vec![
+            BranchEntry {
+                cursor_id: "a".into(),
+                label: "main".into(),
+                active: true,
+                is_named: true,
+            },
+            BranchEntry {
+                cursor_id: "b".into(),
+                label: "side".into(),
+                active: false,
+                is_named: true,
+            },
+        ],
+        branch_selected: Some("b".into()),
+        ..AppState::default()
+    };
+    let e = crate::app::handle_action(&mut app, Action::Fork);
+    assert_eq!(sent_kinds(&e), vec!["Fork"]);
+    assert_eq!(app.open_modal, ModalId::Branches, "still open");
+    let e = crate::app::handle_action(&mut app, Action::SwitchBranch("b".into()));
+    assert_eq!(sent_kinds(&e), vec!["SwitchBranch"]);
+    assert_eq!(app.open_modal, ModalId::Branches);
+}
+
+#[test]
+fn rename_uses_the_draft_trimmed_and_sends_only_with_something_to_name() {
+    let mut app = AppState {
+        open_modal: ModalId::Branches,
+        branches: vec![BranchEntry {
+            cursor_id: "a".into(),
+            label: "main".into(),
+            active: true,
+            is_named: false,
+        }],
+        branch_selected: Some("a".into()),
+        branch_name_input: "  trunk  ".into(),
+        ..AppState::default()
+    };
+    let e = crate::app::handle_action(&mut app, Action::RenameBranch);
+    assert_eq!(sent_kinds(&e), vec!["NameBranch"], "{e:?}");
+    assert_eq!(app.open_modal, ModalId::Branches);
+    // Nothing selected: the button is disabled, nothing is sent.
+    let mut app = AppState {
+        open_modal: ModalId::Branches,
+        branch_name_input: "x".into(),
+        ..AppState::default()
+    };
+    let e = crate::app::handle_action(&mut app, Action::RenameBranch);
+    assert!(sent_kinds(&e).is_empty(), "no target, no send");
+}
+
+#[test]
+fn close_closes_and_refocuses() {
+    let mut app = AppState {
+        open_modal: ModalId::Help,
+        ..AppState::default()
+    };
+    app.composer.blur();
+    let e = crate::app::handle_action(&mut app, Action::CloseModal);
+    assert!(sent_kinds(&e).is_empty());
+    assert_eq!(app.open_modal, ModalId::None);
+    assert!(app.composer.focused);
+}
+
+#[test]
+fn typing_into_the_model_filter_and_branch_name_inputs_lands_in_the_fields() {
+    let mut app = AppState {
+        open_modal: ModalId::Models,
+        ..AppState::default()
+    };
+    crate::app::handle_modal_input(&mut app, Action::ModelFilter, "son");
+    assert_eq!(app.model_filter, "son");
+    crate::app::handle_modal_input(&mut app, Action::ModelFilter, "net");
+    assert_eq!(app.model_filter, "sonnet");
+    app.open_modal = ModalId::Branches;
+    crate::app::handle_modal_input(&mut app, Action::BranchName, "trunk");
+    assert_eq!(app.branch_name_input, "trunk");
+    // And the composer is untouched the whole time: the modal owns the keys.
+    assert_eq!(app.composer.text, "");
+}
