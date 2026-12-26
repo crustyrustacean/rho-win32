@@ -34,6 +34,9 @@ pub mod store;
 pub mod usage;
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod model_tests;
+#[cfg(test)]
 // Spec tests unwrap and expect: that is what tests are for.
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod usage_tests;
@@ -252,6 +255,15 @@ pub struct AppState {
     pub pending: rpc::Pending,
     /// The footer's figures.
     pub usage: agent::UsageState,
+    /// The current model and its provider, as `getState` last reported.
+    /// Both: a model id is shared across providers (E07).
+    pub current_model: String,
+    pub current_provider: String,
+    /// rho's working directory.
+    pub current_cwd: String,
+    /// The models `listModels` returned, as (id, provider), sorted by
+    /// provider then id.
+    pub models: Vec<(String, String)>,
     /// The transcript: the chat's blocks.
     pub transcript: store::Transcript,
     /// The next request id. Ids are never reused within a session.
@@ -267,6 +279,10 @@ impl Default for AppState {
             connection: Connection::Starting,
             pending: rpc::Pending::default(),
             usage: agent::UsageState::default(),
+            current_model: String::new(),
+            current_provider: String::new(),
+            current_cwd: String::new(),
+            models: Vec::new(),
             transcript: store::Transcript::default(),
             next_id: 0,
         }
@@ -614,10 +630,8 @@ mod tests {
         let e = handle_line(&mut s, r#"{"method":"ready","params":{}}"#);
         assert_eq!(s.connection, Connection::Ready);
         assert!(title_text(&s).contains("Connected"), "{}", title_text(&s));
-        assert!(
-            e == Effects::none(),
-            "a repaint is requested by the caller's act; nothing else to do: {e:?}"
-        );
+        // WHAT ready asks for is model_tests::ready_asks_for_state_models_and_stats.
+        assert!(!e.is_empty());
     }
 
     #[test]

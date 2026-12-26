@@ -17,6 +17,22 @@ use super::usage::{Expenditure, tokens};
 use super::{AppState, Effect, Effects};
 use serde_json::Value;
 
+/// One row of the model picker. `is_current` is true only when BOTH the
+/// id and the provider match: a model id is shared across providers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelEntry {
+    pub id: String,
+    pub provider: String,
+    pub is_current: bool,
+}
+
+impl ModelEntry {
+    /// What `setModel` takes: the provider-qualified id.
+    pub fn qualified_id(&self) -> String {
+        format!("{}:{}", self.provider, self.id)
+    }
+}
+
 /// Whether the session statistics are known.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StatsStatus {
@@ -66,6 +82,19 @@ impl UsageState {
 }
 
 impl AppState {
+    /// The picker's rows: the model list, each marked with whether it is
+    /// the current one. Pure: the modal draws these, in this order.
+    pub fn picker_models(&self) -> Vec<ModelEntry> {
+        self.models
+            .iter()
+            .map(|(id, provider)| ModelEntry {
+                id: id.clone(),
+                provider: provider.clone(),
+                is_current: id == &self.current_model && provider == &self.current_provider,
+            })
+            .collect()
+    }
+
     /// The footer's text: what the status strip shows.
     pub fn format_usage(&self) -> String {
         self.usage.footer()
@@ -130,7 +159,11 @@ impl AppState {
         match event {
             RhoEvent::Ready => {
                 self.connection = super::Connection::Ready;
-                Effects::none()
+                self.push_block(ChatBlock::Info("✓ Connected to rho".into()));
+                let mut effects = Effects::one(self.send(RequestKind::GetState));
+                effects.push(self.send(RequestKind::ListModels));
+                effects.extend(self.replace_session_stats());
+                effects
             }
             RhoEvent::Closed => {
                 self.connection = super::Connection::Closed;
@@ -190,11 +223,6 @@ impl AppState {
                 {
                     return self.stats_failed("missing or invalid totalCost");
                 }
-                let ju64 = |v: Option<&Value>, k: &str| {
-                    v.and_then(|v| v.get(k))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0)
-                };
                 self.usage = UsageState {
                     status: StatsStatus::Available,
                     input: ju64(api, "totalInputTokens"),
@@ -210,7 +238,56 @@ impl AppState {
             RequestKind::ResumeSession { .. } | RequestKind::NewSession => {
                 self.replace_session_stats()
             }
+            RequestKind::GetState => {
+                self.current_model = jstr(Some(&result), "model");
+                self.current_cwd = jstr(Some(&result), "cwd");
+                self.current_provider = jstr(Some(&result), "provider");
+                Effects::one(Effect::Repaint)
+            }
+            RequestKind::ListModels => {
+                let mut models: Vec<(String, String)> = result
+                    .get("models")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|e| {
+                                let id = e.get("id")?.as_str()?.to_owned();
+                                Some((id, jstr(Some(e), "provider")))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                models.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+                self.models = models;
+                Effects::one(Effect::Repaint)
+            }
+            RequestKind::SetModel { .. } => {
+                let model = jstr(Some(&result), "model");
+                self.current_model = model.clone();
+                self.current_provider = jstr(Some(&result), "provider");
+                self.push_block(ChatBlock::Info(format!("→ model: {model}")));
+                if result.get("contextWindow").is_some() {
+                    self.usage.ctx_window = ju64(Some(&result), "contextWindow");
+                    self.usage.ctx_used = ju64(Some(&result), "estimatedUsed");
+                    self.usage.util = ju64(Some(&result), "utilizationPercent").min(255) as u8;
+                }
+                Effects::one(Effect::Repaint)
+            }
             _ => Effects::none(),
         }
     }
+}
+
+// -- JSON readers: a missing key reads as the type's zero, never a panic --
+
+fn jstr(v: Option<&Value>, key: &str) -> String {
+    v.and_then(|v| v.get(key))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+fn ju64(v: Option<&Value>, key: &str) -> u64 {
+    v.and_then(|v| v.get(key))
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
 }
