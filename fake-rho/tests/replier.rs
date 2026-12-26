@@ -1,7 +1,7 @@
 // Tests unwrap and expect: that is what tests are for.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use fake_rho::{READY, TURN, reply};
+use fake_rho::{READY, Replier, TURN, reply, reply_with};
 
 #[test]
 fn every_request_is_answered_with_its_own_id() {
@@ -178,4 +178,54 @@ fn the_roster_replies_speak_rho_s_wire_keys() {
             "listTools: `{key}` missing: {tools}"
         );
     }
+}
+
+/// The approval turn: a prompt asking for approval pauses the agent
+/// at an approval/request - and nothing more until the answer comes.
+/// The answer's `tool/result` and `agent/end` follow it. That pause is
+/// what lets a window show the prompt; an instant turn would resolve
+/// it before anyone could click.
+#[test]
+fn an_approval_prompt_pauses_until_answered() {
+    let mut r = Replier::default();
+    // The form the app sends: every request carries an id.
+    let ask = r#"{"jsonrpc":"2.0","id":6,"method":"prompt","params":{"message":"please approve deleting it","steer":false}}"#;
+    let out = reply_with(&mut r, ask).expect("a reply");
+    let joined = out.join(
+        "
+",
+    );
+    assert!(joined.contains("\"method\":\"agent/start\""), "{joined}");
+    assert!(
+        joined.contains("\"method\":\"approval/request\""),
+        "{joined}"
+    );
+    assert!(joined.contains("\"tool\":\"bash\""), "{joined}");
+    assert!(
+        !joined.contains("agent/end"),
+        "paused at the approval: {joined}"
+    );
+    // Nothing else to say until answered.
+    let idle = reply_with(
+        &mut r,
+        r#"{"jsonrpc":"2.0","method":"getState","params":{},"id":7}"#,
+    );
+    assert_eq!(
+        idle.as_deref().map(|v| v.len()),
+        Some(1),
+        "only its own reply"
+    );
+    // The answer: the turn resumes and ends.
+    let ans = r#"{"jsonrpc":"2.0","method":"approvalResponse","params":{"approved":true},"id":8}"#;
+    let out = reply_with(&mut r, ans).expect("a reply");
+    let joined = out.join(
+        "
+",
+    );
+    assert!(joined.contains("\"id\":8"), "{joined}");
+    assert!(joined.contains("tool/result"), "{joined}");
+    assert!(joined.contains("agent/end"), "{joined}");
+    // And the replier is spent: a second answer does not replay it.
+    let again = reply_with(&mut r, ans).expect("a reply");
+    assert_eq!(again.len(), 1, "{again:?}");
 }

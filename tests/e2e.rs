@@ -31,6 +31,85 @@ use support::win;
 /// first, and says so.
 #[test]
 #[ignore = "launches the window; the gate runs it with --ignored"]
+fn a_redirect_box_takes_typed_text_and_enter_sends_it_to_rho() {
+    support::run(
+        "redirect: a click on the approval's input focuses it, typing lands there, Enter sends it",
+        || {
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            app.type_text("please approve deleting it");
+            app.key(0x0D);
+            app.wait_text("[Deny]")?;
+            // The redirect input is the row after the two buttons: ask
+            // for the third button-like row. Buttons 0,1 are Approve and
+            // Deny; the input is the next actionable row.
+            let Some((x, y, w, h)) = app.transcript_input_rect(0) else {
+                panic!("the redirect input has a rect");
+            };
+            app.click(x + w - 10, y + h / 2);
+            app.sync();
+            // The composer is blurred (placeholder gone); the input is
+            // the keyboard's.
+            app.wait_text(
+                "@composer 
+",
+            )?;
+            app.type_text("only the target dir");
+            app.sync();
+            app.wait_text("> only the target dir")?;
+            app.key(0x0D);
+            app.sync();
+            app.wait_text("↪ redirected: only the target dir")?;
+            app.wait_text("Removed the build directory.")?;
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn an_approval_is_answered_by_clicking_its_button_and_the_turn_resumes() {
+    support::run(
+        "approval: the prompt lands with Approve/Deny, a click on Approve answers rho, the turn ends",
+        || {
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            app.type_text("please approve deleting it");
+            app.key(0x0D);
+            app.wait_text("bash {")?;
+            // The block: the tool line, then Approve and Deny (two
+            // buttons on one line), then the redirect input.
+            let shown = app.visible_text();
+            assert!(shown.contains("[Approve]"), "{shown:?}");
+            assert!(shown.contains("[Deny]"), "{shown:?}");
+            // Which flat rows are the buttons? Ask the app, row by row,
+            // until the rect it reports sits on the Approve line - the
+            // harness cannot read D2D pixels, but it can aim by index.
+            // The tool line is row 0 (text), Approve row 1, Deny row 2.
+            // Aim at the FIRST button, top to bottom: Approve (Deny is
+            // the second). A button is one row, so counting buttons is
+            // an honest index - unlike `visible_text`'s lines, where a
+            // wrapped prompt spans several.
+            let Some((x, y, w, h)) = app.transcript_button_rect(0) else {
+                panic!("the Approve button has a rect: {shown:?}");
+            };
+            app.click(x + w / 2, y + h / 2);
+            app.sync();
+            app.wait_text("✓ approved")?;
+            let shown = app.visible_text();
+            assert!(!shown.contains("[Approve]"), "the buttons went: {shown:?}");
+            assert!(!shown.contains("[Deny]"), "{shown:?}");
+            // The fake resumes the turn on the answer: the tool ran, the
+            // turn ended, the composer is back.
+            app.wait_text("Removed the build directory.")?;
+            app.wait_text("@composer Type a message")?;
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
 fn a_click_in_the_composer_focuses_it_and_a_click_on_the_body_blurs_it() {
     support::run(
         "composer: a click on the body blurs the box, a click in the box focuses it again",

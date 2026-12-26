@@ -544,3 +544,167 @@ fn a_click_in_the_composer_focuses_it_and_a_click_on_the_body_blurs_it() {
         "and a body click does not reach it either"
     );
 }
+
+/// The approval's three answers, by action - which is what a click on
+/// the block's rows resolves to. Each resolves the block in the
+/// transcript AND tells rho, with rho's shape: {approved, message?}.
+/// A blank redirect is a plain deny; a redirect button with a blank
+/// draft does nothing (rho-egui disables it on empty text).
+#[test]
+fn approve_deny_and_redirect_actions_resolve_the_block_and_tell_rho() {
+    use crate::app::block::{ApprovalResolution, ChatBlock};
+    use crate::app::layout::Action;
+    let mut app = AppState::default();
+    app.transcript.push(ChatBlock::Approval {
+        tool: "bash".into(),
+        arguments: "{}".into(),
+        risk: "high".into(),
+        resolution: ApprovalResolution::Pending,
+    });
+    let line = |e: &Effects| -> String {
+        let kinds = sent(e);
+        assert_eq!(kinds.len(), 1, "one request: {kinds:?}");
+        assert!(matches!(kinds[0], RequestKind::ApprovalResponse { .. }));
+        e.iter()
+            .find_map(|x| match x {
+                Effect::Send(r) => Some(r.line.clone()),
+                _ => None,
+            })
+            .expect("the line")
+    };
+    let resolution = |app: &AppState| match &app.transcript.blocks()[0] {
+        ChatBlock::Approval { resolution, .. } => resolution.clone(),
+        b => panic!("not an approval: {b:?}"),
+    };
+
+    // Approve.
+    let e = handle_action(&mut app, Action::Approve(0));
+    let l = line(&e);
+    assert!(l.contains(r#""approved":true"#), "{l}");
+    assert!(!l.contains("message"), "{l}");
+    assert!(matches!(resolution(&app), ApprovalResolution::Approved));
+
+    // Deny.
+    let mut app = AppState::default();
+    app.transcript.push(ChatBlock::Approval {
+        tool: "bash".into(),
+        arguments: "{}".into(),
+        risk: "high".into(),
+        resolution: ApprovalResolution::Pending,
+    });
+    let e = handle_action(&mut app, Action::Deny(0));
+    let l = line(&e);
+    assert!(l.contains(r#""approved":false"#), "{l}");
+    assert!(!l.contains("message"), "{l}");
+    assert!(matches!(resolution(&app), ApprovalResolution::Denied));
+
+    // Redirect with a draft: the message goes, the block says so, and
+    // the draft goes with it.
+    let mut app = AppState::default();
+    app.transcript.push(ChatBlock::Approval {
+        tool: "bash".into(),
+        arguments: "{}".into(),
+        risk: "high".into(),
+        resolution: ApprovalResolution::Pending,
+    });
+    app.redirect_texts.insert(0, "use tabs, not spaces".into());
+    let e = handle_action(&mut app, Action::Redirect(0));
+    let l = line(&e);
+    assert!(l.contains(r#""approved":false"#), "{l}");
+    assert!(l.contains(r#""message":"use tabs, not spaces""#), "{l}");
+    assert!(matches!(
+        resolution(&app),
+        ApprovalResolution::Redirected(_)
+    ));
+    assert!(
+        app.redirect_texts.is_empty(),
+        "the draft went with it: {:?}",
+        app.redirect_texts
+    );
+
+    // Redirect with NO draft: nothing sent, still pending.
+    let mut app = AppState::default();
+    app.transcript.push(ChatBlock::Approval {
+        tool: "bash".into(),
+        arguments: "{}".into(),
+        risk: "high".into(),
+        resolution: ApprovalResolution::Pending,
+    });
+    let e = handle_action(&mut app, Action::Redirect(0));
+    assert!(sent(&e).is_empty(), "nothing sent: {e:?}");
+    assert!(matches!(resolution(&app), ApprovalResolution::Pending));
+}
+
+/// The redirect box has the keyboard (a click on it): typed text goes
+/// to its draft, Backspace edits, Shift+Enter is a newline, Enter
+/// submits - and the composer does not see any of it.
+#[test]
+fn the_redirect_box_takes_the_keyboard_and_enter_submits_it() {
+    use crate::app::layout::Action;
+    let mut app = AppState::default();
+    handle_action(&mut app, Action::Redirect(3));
+    assert_eq!(app.redirect_focus, Some(3));
+    assert!(!app.composer.focused, "the box has the keyboard");
+
+    app.handle_char("use tabs");
+    assert_eq!(
+        app.redirect_texts.get(&3).map(String::as_str),
+        Some("use tabs")
+    );
+    assert!(
+        app.composer.text.is_empty(),
+        "not the composer's: {:?}",
+        app.composer.text
+    );
+    handle_key(
+        &mut app,
+        KeyEvent {
+            key: Key::Backspace,
+            modifiers: Modifiers::default(),
+            repeat: false,
+        },
+    );
+    assert_eq!(
+        app.redirect_texts.get(&3).map(String::as_str),
+        Some("use tab")
+    );
+    handle_key(
+        &mut app,
+        KeyEvent {
+            key: Key::Enter,
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            repeat: false,
+        },
+    );
+    assert_eq!(
+        app.redirect_texts.get(&3).map(String::as_str),
+        Some(
+            "use tab
+"
+        )
+    );
+    let e = handle_key(
+        &mut app,
+        KeyEvent {
+            key: Key::Enter,
+            modifiers: Modifiers::default(),
+            repeat: false,
+        },
+    );
+    assert_eq!(app.redirect_focus, None, "submitted: the keyboard is free");
+    assert!(app.redirect_texts.is_empty());
+    assert!(app.composer.focused, "and back to the composer");
+    let line = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::Send(r) => Some(r.line.clone()),
+            _ => None,
+        })
+        .expect("the redirect went to rho");
+    // Trimmed: a trailing newline is whitespace, and the redirect that
+    // reaches rho says only what the user meant (the rho-egui trim fix).
+    assert!(line.contains(r#""message":"use tab""#), "{line}");
+}

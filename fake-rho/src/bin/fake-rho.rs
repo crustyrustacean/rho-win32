@@ -15,9 +15,11 @@ fn main() {
     {
         return;
     }
+    // The one thing the fake remembers: a turn paused at an approval.
+    let mut replier = fake_rho::Replier::default();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { return };
-        let Some(replies) = fake_rho::reply(&line) else {
+        let Some(replies) = fake_rho::reply_with(&mut replier, &line) else {
             continue;
         };
         for r in replies {

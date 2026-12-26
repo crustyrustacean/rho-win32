@@ -64,6 +64,11 @@ use crate::app::{self, Rgba, Theme};
 
 const MARGIN: f32 = 16.0;
 const HEADER_HEIGHT: f32 = 60.0;
+/// Row indices at or above this, in the harness's rect query, mean
+/// "the n-th button" (`BUTTON_BASE + n`) or "the n-th input"
+/// (`INPUT_BASE + n`) rather than a Row.
+const BUTTON_BASE: usize = usize::MAX / 2;
+const INPUT_BASE: usize = usize::MAX / 2 + usize::MAX / 4;
 const HEADER_TOP: f32 = 14.0;
 const HEADER_FONT_SIZE: f32 = 18.0;
 const DOC_FONT_SIZE: f32 = 14.0;
@@ -107,6 +112,19 @@ fn modal_hit(rows: &[FlatRow], x: f32, y: f32) -> Option<usize> {
             && y >= r.rect.top
             && y < r.rect.bottom
     })
+}
+
+/// The Row index of the n-th row matching `pred`, top to bottom.
+fn nth_row(
+    rows: &[app::layout::Row],
+    n: usize,
+    pred: impl Fn(&app::layout::Row) -> bool,
+) -> Option<usize> {
+    rows.iter()
+        .enumerate()
+        .filter(|(_, r)| pred(r))
+        .nth(n)
+        .map(|(i, _)| i)
 }
 
 /// Where the modal card goes: centred horizontally, inset by the page
@@ -276,9 +294,15 @@ pub(super) struct D2dRenderer {
     modal_text: Vec<IDWriteTextLayout>,
     modal_card: Option<D2D_RECT_F>,
     modal_rows: Vec<app::layout::Row>,
+    /// The transcript's rows as last laid out, block by block, so a
+    /// click resolves to the action that was DRAWN - the modal's rule.
+    transcript_rows: Vec<app::layout::Row>,
     /// The composer box as last drawn, so a click can be asked whether
     /// it is inside it. `None` before the first layout.
     composer_rect: Option<D2D_RECT_F>,
+    /// The transcript's scroll offset as last laid out, in DIPs: the
+    /// click test undoes it to find the row that was drawn.
+    scroll_offset: f32,
     /// The transcript's total height, in DIPs.
     content_height: f32,
     /// The window's height at the last layout, in DIPs.
@@ -299,6 +323,10 @@ struct FlatRow {
     /// The keyboard cursor is on this row (the modal only; the
     /// transcript has no cursor). Drawn marked.
     selected: bool,
+    /// Which `Row` this flat line came from - an index into the
+    /// transcript's (or modal's) rows as laid out. A wrapped text row
+    /// spans several flat lines, all with the same index.
+    row: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -375,7 +403,9 @@ impl D2dRenderer {
             modal_text: Vec::new(),
             modal_card: None,
             modal_rows: Vec::new(),
+            transcript_rows: Vec::new(),
             composer_rect: None,
+            scroll_offset: 0.0,
             content_height: 0.0,
             window_h: 0.0,
             composer_format,
@@ -483,6 +513,7 @@ impl D2dRenderer {
         // Resolved here, with every other rect, so a click is answered
         // from the same geometry the next paint will draw.
         self.composer_rect = Some(composer_box(width_dip, height_dip));
+        self.scroll_offset = frame.scroll_offset;
         let text_w = (width_dip - 2.0 * MARGIN).max(0.0);
         // SAFETY: plain DWrite calls; factories and formats are live.
         unsafe {
@@ -641,6 +672,7 @@ impl D2dRenderer {
                 } else {
                     self.modal_text.get(ti).cloned()
                 },
+                row: ti,
             });
         }
         Ok(())
@@ -650,6 +682,13 @@ impl D2dRenderer {
     /// row and every frame. The measure is the only reason this is not
     /// in `app`; everything that follows it is arithmetic on the result.
     fn layout_rows(&mut self, frame: &Frame, width_dip: f32) -> Result<()> {
+        // Kept beside the flat rows, which are built from it below, in
+        // the same order - so flat index i is row i.
+        self.transcript_rows = frame
+            .transcript
+            .iter()
+            .flat_map(|b| b.rows.iter().cloned())
+            .collect();
         let m = app::layout::Metrics::default();
         let col_left = MARGIN;
         let col_right = (width_dip - MARGIN).max(col_left);
@@ -689,6 +728,7 @@ impl D2dRenderer {
         self.frame_rects.clear();
         self.flat.clear();
         let mut ti = 0usize;
+        let mut row_i = 0usize;
         for ((frame_kind, rows), placement) in blocks.iter().zip(&placed) {
             let framed = *frame_kind != app::layout::Frame::None;
             if framed && let (Some(first), Some(last)) = (placement.first(), placement.last()) {
@@ -788,10 +828,20 @@ impl D2dRenderer {
                     kind,
                     label,
                     selected: false,
+                    row: row_i,
                 });
+                row_i += 1;
             }
         }
         Ok(())
+    }
+
+    /// The flat line that drew the transcript's `Row` `row_i` - the
+    /// first of them, for a wrapped text row. `None` if there is no
+    /// such row. The harness aims a click by Row, which is the index
+    /// the app's own row list uses.
+    pub(super) fn flat_of_row(&self, row_i: usize) -> Option<usize> {
+        self.flat.iter().position(|f| f.row == row_i)
     }
 
     /// Presents one frame. Call only from WM_PAINT.
@@ -1125,6 +1175,85 @@ impl D2dRenderer {
             }
             app::layout::Row::Text(..) => None,
         }
+    }
+
+    /// The drawn rect of the transcript's flat row `i`, in DIPs from
+    /// the transcript's top (not the window's); `None` if there is no
+    /// such row. The test's and the harness's way to aim a click.
+    #[cfg(test)]
+    pub(super) fn transcript_row_rect(&self, i: usize) -> Option<D2D_RECT_F> {
+        self.flat.get(i).map(|r| r.rect)
+    }
+
+    /// The action for a click at `at` (DIPs, client coordinates) on the
+    /// transcript, scrolled `scroll` DIPs up: the button or input row
+    /// whose drawn rect holds the point, resolved to its action FROM
+    /// THE ROWS AS LAID OUT. The rects are from the transcript's top,
+    /// which the draw puts at the header plus the margin, less the
+    /// scroll - undone here, exactly. The body is the clip the draw
+    /// uses: a row scrolled under the header or over the composer is
+    /// not on screen, and is not clickable. Text rows, and empty
+    /// space, are nothing.
+    pub(super) fn transcript_click(
+        &self,
+        at: app::Point,
+        scroll: f32,
+    ) -> Option<app::layout::Action> {
+        let composer_top = self.window_h - STATUS_HEIGHT - COMPOSER_HEIGHT;
+        if at.y < HEADER_HEIGHT || at.y >= composer_top {
+            return None;
+        }
+        let y = at.y + scroll - (HEADER_HEIGHT + MARGIN);
+        let i = modal_hit(&self.flat, at.x, y)?;
+        match self.transcript_rows.get(i)? {
+            app::layout::Row::Button { action, .. } | app::layout::Row::Input { action, .. } => {
+                Some(action.clone())
+            }
+            app::layout::Row::Text(..) => None,
+        }
+    }
+
+    /// The drawn rect of the transcript's flat row `i`, in PHYSICAL
+    /// pixels and CLIENT coordinates - the rect as laid out, put where
+    /// the draw puts it (base minus the scroll) - so the harness's
+    /// click lands where the row was drawn. `None` if there is no such
+    /// row.
+    pub(super) fn transcript_row_rect_px(
+        &self,
+        hwnd: HWND,
+        row_i: usize,
+    ) -> Option<(i32, i32, i32, i32)> {
+        // `BUTTON_BASE + n` asks for the n-th BUTTON row (0-based), by
+        // the label the app gave it: the harness cannot name a Row by
+        // index honestly - a wrapped text row is several lines in
+        // `visible_text` - but it can count buttons.
+        let row_i = if row_i >= INPUT_BASE {
+            nth_row(&self.transcript_rows, row_i - INPUT_BASE, |r| {
+                matches!(r, app::layout::Row::Input { .. })
+            })?
+        } else if row_i >= BUTTON_BASE {
+            nth_row(&self.transcript_rows, row_i - BUTTON_BASE, |r| {
+                matches!(r, app::layout::Row::Button { .. })
+            })?
+        } else {
+            row_i
+        };
+        let r = self.flat.get(self.flat_of_row(row_i)?)?.rect;
+        let base = HEADER_HEIGHT + MARGIN - self.scroll_offset;
+        let (dx, dy) = self.dpi(hwnd);
+        let sx = dx / 96.0;
+        let sy = dy / 96.0;
+        Some((
+            (r.left * sx).round() as i32,
+            ((r.top + base) * sy).round() as i32,
+            ((r.right - r.left) * sx).round() as i32,
+            ((r.bottom - r.top) * sy).round() as i32,
+        ))
+    }
+
+    /// The transcript's scroll offset at the last layout, in DIPs.
+    pub(super) fn scrolled_by(&self) -> f32 {
+        self.scroll_offset
     }
 
     /// The composer box as last laid out, in DIPs; `None` before a
@@ -1510,6 +1639,7 @@ mod transcript_tests {
                 text: Some(0),
                 label: None,
                 selected: false,
+                row: 0,
             },
             FlatRow {
                 rect: rect(10.0, 30.0, 80.0, 54.0),
@@ -1518,6 +1648,7 @@ mod transcript_tests {
                 text: None,
                 label: None,
                 selected: false,
+                row: 0,
             },
             FlatRow {
                 rect: rect(88.0, 30.0, 150.0, 54.0),
@@ -1526,6 +1657,7 @@ mod transcript_tests {
                 text: None,
                 label: None,
                 selected: false,
+                row: 0,
             },
             FlatRow {
                 rect: rect(10.0, 60.0, 300.0, 84.0),
@@ -1534,6 +1666,7 @@ mod transcript_tests {
                 text: None,
                 label: None,
                 selected: false,
+                row: 0,
             },
         ];
         // Inside each button, by its own rect.
@@ -1601,6 +1734,99 @@ mod transcript_tests {
         let f = frame_with(vec![]);
         r.layout(&f, 400.0, 600.0).expect("layout");
         assert_eq!(r.modal_click(at(close)), None, "no modal, no click");
+    }
+
+    /// The transcript knows where its rows were drawn, too: a click on
+    /// a button row (an approval's Approve, say) resolves to THAT row's
+    /// Action - from the list the rows were built from, as the modal's
+    /// does - and the scroll offset is added back, since the rects are
+    /// from the transcript's top and the click is from the window's. A
+    /// click on text, or below the last row, is nothing.
+    #[test]
+    fn a_click_on_a_transcript_button_resolves_to_its_action_and_respects_the_scroll() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let mut block = BlockFrame {
+            frame: app::layout::Frame::None,
+            rows: vec![
+                Row::Text("Allow read_file?".into(), Style::Response),
+                Row::Button {
+                    label: "Approve".into(),
+                    action: Action::Approve(0),
+                },
+                Row::Button {
+                    label: "Deny".into(),
+                    action: Action::Deny(0),
+                },
+            ],
+        };
+        block.frame = app::layout::Frame::Approval;
+        let f = frame_with(vec![block]);
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        // Row 1 is Approve, row 2 is Deny, in the flat list.
+        let approve = r.transcript_row_rect(1).expect("the Approve row");
+        let deny = r.transcript_row_rect(2).expect("the Deny row");
+        assert!(deny.left > approve.left, "Deny is right of Approve");
+        let at = |rr: D2D_RECT_F, dy: f32| app::Point {
+            x: (rr.left + rr.right) / 2.0,
+            y: (rr.top + rr.bottom) / 2.0 + dy,
+        };
+        // Not scrolled: the rects are from the transcript's top, which
+        // sits MARGIN below the header - where the draw puts it.
+        let base = HEADER_HEIGHT + MARGIN;
+        assert_eq!(
+            r.transcript_click(at(approve, base), 0.0),
+            Some(Action::Approve(0))
+        );
+        assert_eq!(
+            r.transcript_click(at(deny, base), 0.0),
+            Some(Action::Deny(0))
+        );
+        // The text row above the buttons: nothing.
+        let text = r.transcript_row_rect(0).expect("the text row");
+        assert_eq!(r.transcript_click(at(text, base), 0.0), None);
+        // Scrolled down by 20: the rows have moved UP by 20 on screen,
+        // so the same screen point is no longer on Approve, and the
+        // point 20 higher is.
+        assert_eq!(r.transcript_click(at(approve, base), 20.0), None);
+        assert_eq!(
+            r.transcript_click(at(approve, base - 20.0), 20.0),
+            Some(Action::Approve(0))
+        );
+        // Far below the last row: nothing.
+        assert_eq!(
+            r.transcript_click(app::Point { x: 200.0, y: 550.0 }, 0.0),
+            None
+        );
+        // Scrolled so that a row sits UNDER the header: the clip hides
+        // it, and a click there must not reach it. The text row is 0,
+        // at the transcript's top; with a scroll that puts its middle
+        // above the body, a point there is a point on the header.
+        let text = r.transcript_row_rect(0).expect("the text row");
+        // The draw puts rect y on screen at y - scroll + HEADER + MARGIN;
+        // so to put a rect's middle at screen Y, scroll = mid + HEADER
+        // + MARGIN - Y.
+        let text_mid = (text.top + text.bottom) / 2.0;
+        let scroll = text_mid + HEADER_HEIGHT + MARGIN - (HEADER_HEIGHT - 10.0);
+        let in_header = app::Point {
+            x: (text.left + text.right) / 2.0,
+            y: HEADER_HEIGHT - 10.0,
+        };
+        // Its rect, mapped, IS under that point - so only the clip can
+        // say no. (Text is nothing anyway; the buttons are what a
+        // header-hidden row could steal, so check the row after too.)
+        assert_eq!(r.transcript_click(in_header, scroll), None);
+        let approve = r.transcript_row_rect(1).expect("the Approve row");
+        let a_mid = (approve.top + approve.bottom) / 2.0;
+        let scroll = a_mid + HEADER_HEIGHT + MARGIN - (HEADER_HEIGHT - 10.0);
+        let in_header = app::Point {
+            x: (approve.left + approve.right) / 2.0,
+            y: HEADER_HEIGHT - 10.0,
+        };
+        assert_eq!(
+            r.transcript_click(in_header, scroll),
+            None,
+            "an Approve scrolled under the header is not clickable"
+        );
     }
 
     /// The composer box knows where it was drawn: a click inside it is

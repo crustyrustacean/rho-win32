@@ -349,6 +349,9 @@ pub struct AppState {
     /// In-flight redirect-message drafts, by transcript block index. A
     /// repaint keeps what the user typed into an approval's redirect box.
     pub redirect_texts: std::collections::HashMap<usize, String>,
+    /// The approval whose redirect box has the keyboard, if any: typed
+    /// text goes to its draft, Enter submits it.
+    pub redirect_focus: Option<usize>,
     /// The transcript: the chat's blocks.
     pub transcript: store::Transcript,
     /// The next request id. Ids are never reused within a session.
@@ -390,6 +393,7 @@ impl Default for AppState {
             scroll_content_h: 0.0,
             scroll_viewport_h: 0.0,
             redirect_texts: std::collections::HashMap::new(),
+            redirect_focus: None,
             transcript: store::Transcript::default(),
             next_id: 0,
         }
@@ -546,7 +550,11 @@ pub fn status_text(s: &AppState) -> Vec<String> {
 /// both the frame and [`visible_text`] are built from. A button reads as
 /// `[label]`, an input as `> draft`, so the harness can tell them from
 /// text without a font.
-pub fn transcript_lines(s: &AppState) -> Vec<String> {
+/// The transcript's rows as the window lays them out: block by block,
+/// each `Row` one entry - the index a click is aimed by, and the index
+/// the renderer reports a rect for. (A wrapped text row is one Row
+/// across several drawn lines.)
+pub fn transcript_rows(s: &AppState) -> Vec<layout::Row> {
     s.transcript
         .blocks()
         .iter()
@@ -554,6 +562,12 @@ pub fn transcript_lines(s: &AppState) -> Vec<String> {
         .flat_map(|(i, block)| {
             layout::block_rows(i, block, s.redirect_texts.get(&i).map(String::as_str)).1
         })
+        .collect()
+}
+
+pub fn transcript_lines(s: &AppState) -> Vec<String> {
+    transcript_rows(s)
+        .into_iter()
         .map(|row| match row {
             layout::Row::Text(t, _) => t,
             layout::Row::Button { label, .. } => format!("[{label}]"),
@@ -730,6 +744,43 @@ pub fn handle_wheel(s: &mut AppState, delta: f32) -> Effects {
 /// A key press. Nothing in the scaffold reads keys.
 pub fn handle_key(s: &mut AppState, event: KeyEvent) -> Effects {
     use Key::*;
+    // A redirect box has the keyboard: Backspace edits its draft,
+    // Shift+Enter is a newline, Enter submits (if the draft says
+    // anything) and hands the keyboard back.
+    if let Some(i) = s.redirect_focus {
+        match event.key {
+            Backspace => {
+                if let Some(d) = s.redirect_texts.get_mut(&i) {
+                    d.pop();
+                }
+                return Effects::one(Effect::Repaint);
+            }
+            Enter => {
+                if event.modifiers.shift {
+                    s.redirect_texts.entry(i).or_default().push('\n');
+                    return Effects::one(Effect::Repaint);
+                }
+                let has_draft = s
+                    .redirect_texts
+                    .get(&i)
+                    .map(|d| !d.trim().is_empty())
+                    .unwrap_or(false);
+                if !has_draft {
+                    return Effects::none();
+                }
+                s.redirect_focus = None;
+                s.composer.refocus();
+                let msg = s.redirect_texts.remove(&i).unwrap_or_default();
+                return s.resolve_approval(i, false, Some(msg));
+            }
+            Escape => {
+                s.redirect_focus = None;
+                s.composer.refocus();
+                return Effects::one(Effect::Repaint);
+            }
+            _ => return Effects::none(),
+        }
+    }
     // The composer gates on its own focus (every method checks): the
     // approval redirect box owns Enter while it is open, and a modal
     // owns everything while IT is open. One gate, in one place.
@@ -1025,11 +1076,35 @@ pub fn handle_action(s: &mut AppState, action: layout::Action) -> Effects {
             s.composer.refocus();
             Effects::one(Effect::Repaint)
         }
-        // Not a modal's: the transcript's own, which the floor routes by
-        // its own path (the approval buttons).
-        ExpandToggle(_) | Approve(_) | Deny(_) | Redirect(_) | ModelFilter | BranchName => {
-            Effects::none()
+        // The approval's answers: the transcript's own rows, routed by
+        // the same click path as a panel's. Each resolves the block and
+        // tells rho (agent::resolve_approval); the draft of a redirect
+        // goes with it.
+        Approve(i) => s.resolve_approval(i, true, None),
+        Deny(i) => s.resolve_approval(i, false, None),
+        Redirect(i) => {
+            // With a draft, this is the Redirect button: send it. With
+            // none, it is the box taking the keyboard (a click on an
+            // empty input focuses it) - the text comes by key, and the
+            // next Redirect submits. Nothing to send yet.
+            match s.redirect_texts.get(&i).map(String::as_str) {
+                Some(d) if !d.trim().is_empty() => {
+                    let msg = s.redirect_texts.remove(&i).unwrap_or_default();
+                    s.resolve_approval(i, false, Some(msg))
+                }
+                _ => {
+                    s.redirect_focus = Some(i);
+                    s.composer.blur();
+                    Effects::one(Effect::Repaint)
+                }
+            }
         }
+        // A panel's input actions: reached through handle_modal_input,
+        // which knows the text; a bare action has none.
+        ModelFilter | BranchName => Effects::none(),
+        // A tool call's expand toggle, which the transcript has no
+        // click path for yet (the keyboard's neither).
+        ExpandToggle(_) => Effects::none(),
     }
 }
 
@@ -1159,6 +1234,11 @@ impl AppState {
         // the composer is blurred (and would refuse anyway).
         if self.open_modal != agent::ModalId::None {
             return self.handle_modal_char(text);
+        }
+        // A redirect box has the keyboard: the text is its draft's.
+        if let Some(i) = self.redirect_focus {
+            self.redirect_texts.entry(i).or_default().push_str(text);
+            return Effects::one(Effect::Repaint);
         }
         self.composer.insert(text);
         Effects::one(Effect::Repaint)

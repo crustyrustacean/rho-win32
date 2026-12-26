@@ -399,6 +399,26 @@ impl App {
         win::query_composer_rect(self.hwnd)
     }
 
+    /// A transcript row's drawn rect, in physical pixels: `(x, y, w, h)`.
+    /// `row` indexes the app's row list (one per Row; a wrapped text is
+    /// one Row) - which `visible_text` does NOT line up with, so prefer
+    /// [`Self::transcript_button_rect`].
+    pub fn transcript_row_rect(&self, row: usize) -> Option<(i32, i32, i32, i32)> {
+        win::query_transcript_rect(self.hwnd, row)
+    }
+
+    /// The drawn rect of the transcript's n-th BUTTON (0-based, top to
+    /// bottom), in physical pixels: the honest way to aim a click, since
+    /// a button is one row and a wrapped text is several lines.
+    pub fn transcript_button_rect(&self, n: usize) -> Option<(i32, i32, i32, i32)> {
+        win::query_transcript_rect(self.hwnd, usize::MAX / 2 + n)
+    }
+
+    /// The drawn rect of the transcript's n-th INPUT row (0-based).
+    pub fn transcript_input_rect(&self, n: usize) -> Option<(i32, i32, i32, i32)> {
+        win::query_transcript_rect(self.hwnd, usize::MAX / 2 + usize::MAX / 4 + n)
+    }
+
     /// How many rows the open modal has, as drawn. Zero with none open.
     pub fn modal_row_count(&self) -> usize {
         win::query_modal_rect(self.hwnd, usize::MAX)
