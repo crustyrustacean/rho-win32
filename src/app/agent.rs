@@ -66,6 +66,36 @@ pub enum ModalId {
     Help,
 }
 
+/// One row of the providers modal. rho's `ProviderEntry` (wire:
+/// `isExternal`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderEntry {
+    pub name: String,
+    pub reachable: bool,
+    pub active: bool,
+    pub is_external: bool,
+}
+
+/// One row of the session picker. rho's `SessionEntry` (wire:
+/// `mtimeSecs`, `sizeKb`, `entryCount`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionEntry {
+    pub path: String,
+    pub mtime_secs: u64,
+    pub entry_count: u64,
+    pub size_kb: u64,
+}
+
+/// One row of the tool inspector. `parameters` is rho's JSON schema,
+/// pretty-printed; empty when rho sent null.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolEntry {
+    pub name: String,
+    pub description: String,
+    pub risk: String,
+    pub parameters: String,
+}
+
 /// What the branch manager asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BranchAction {
@@ -564,6 +594,84 @@ impl AppState {
                     self.usage.ctx_used = ju64(Some(&result), "estimatedUsed");
                     self.usage.util = ju64(Some(&result), "utilizationPercent").min(255) as u8;
                 }
+                Effects::one(Effect::Repaint)
+            }
+            RequestKind::ListProviders => {
+                let providers: Vec<ProviderEntry> = result
+                    .get("providers")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|p| ProviderEntry {
+                                name: jstr(Some(p), "name"),
+                                reachable: jbool(Some(p), "reachable"),
+                                active: jbool(Some(p), "active"),
+                                is_external: jbool(Some(p), "isExternal"),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if providers.is_empty() {
+                    self.push_block(ChatBlock::Info("No providers configured.".into()));
+                } else {
+                    self.providers = providers;
+                    self.open_modal = ModalId::Providers;
+                    self.composer.blur();
+                }
+                Effects::one(Effect::Repaint)
+            }
+            RequestKind::ListSessions => {
+                let mut sessions: Vec<SessionEntry> = result
+                    .get("sessions")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|s| SessionEntry {
+                                path: jstr(Some(s), "path"),
+                                mtime_secs: ju64(Some(s), "mtimeSecs"),
+                                entry_count: ju64(Some(s), "entryCount"),
+                                size_kb: ju64(Some(s), "sizeKb"),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                // Newest first, as rho-egui's picker shows them.
+                sessions.sort_by_key(|s| std::cmp::Reverse(s.mtime_secs));
+                if sessions.is_empty() {
+                    self.push_block(ChatBlock::Info("No previous sessions.".into()));
+                } else {
+                    self.sessions = sessions;
+                    self.open_modal = ModalId::Sessions;
+                    self.composer.blur();
+                }
+                Effects::one(Effect::Repaint)
+            }
+            RequestKind::ListTools => {
+                let tools: Vec<ToolEntry> = result
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|t| ToolEntry {
+                                name: jstr(Some(t), "name"),
+                                description: jstr(Some(t), "description"),
+                                risk: jstr(Some(t), "risk"),
+                                // Pretty-printed; null (no schema) is empty,
+                                // never the string "null".
+                                parameters: t
+                                    .get("parameters")
+                                    .filter(|p| !p.is_null())
+                                    .and_then(|p| serde_json::to_string_pretty(p).ok())
+                                    .unwrap_or_default(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                // An empty list still opens: the modal says "No tools
+                // registered." itself (rho-egui's behaviour).
+                self.tools = tools;
+                self.open_modal = ModalId::Tools;
+                self.composer.blur();
                 Effects::one(Effect::Repaint)
             }
             RequestKind::GetHistory { generation, cursor } => {

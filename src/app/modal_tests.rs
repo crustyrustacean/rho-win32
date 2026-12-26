@@ -4,6 +4,7 @@
 use super::*;
 use crate::app::agent::ModalId;
 use crate::app::rpc::RequestKind;
+use serde_json::{Value, json};
 
 fn sent(effects: &Effects) -> Vec<&RequestKind> {
     effects
@@ -149,4 +150,147 @@ fn escape_closes_whatever_is_open_and_refocuses_the_composer() {
         },
     );
     assert!(sent(&e).is_empty());
+}
+
+// ---- 10b: the list replies, and what each does to the modal --------------
+
+fn reply(app: &mut AppState, fixture: Value) -> Effects {
+    // Through the parser, as a real reply arrives: the id the app asked
+    // with, read from its effects - never fabricated.
+    let pending = app.pending.values().next().cloned();
+    let Some(_kind) = pending else {
+        panic!("nothing pending: {fixture}");
+    };
+    let id = *app.pending.keys().next().unwrap();
+    let line = json!({"jsonrpc":"2.0","id":id,"result":fixture}).to_string();
+    crate::app::handle_line(app, &line)
+}
+
+#[test]
+fn providers_reply_opens_the_modal_with_reachability_and_flags() {
+    let mut app = AppState::default();
+    let e = handle_command(&mut app, Command::Providers);
+    assert!(!sent(&e).is_empty(), "asked");
+    reply(
+        &mut app,
+        json!({"providers":[
+            {"name":"openrouter","reachable":true,"active":true,"isExternal":true},
+            {"name":"anthropic","reachable":false,"active":false,"isExternal":false}
+        ]}),
+    );
+    assert_eq!(app.open_modal, ModalId::Providers);
+    assert_eq!(
+        app.providers,
+        vec![
+            agent::ProviderEntry {
+                name: "openrouter".into(),
+                reachable: true,
+                active: true,
+                is_external: true
+            },
+            agent::ProviderEntry {
+                name: "anthropic".into(),
+                reachable: false,
+                active: false,
+                is_external: false
+            },
+        ]
+    );
+    assert!(!app.composer.focused, "the modal has the keyboard");
+}
+
+#[test]
+fn no_providers_is_an_info_line_and_no_modal() {
+    let mut app = AppState::default();
+    handle_command(&mut app, Command::Providers);
+    reply(&mut app, json!({"providers":[]}));
+    assert_eq!(app.open_modal, ModalId::None);
+    assert!(
+        app.transcript.blocks().iter().any(|b| matches!(b, crate::app::block::ChatBlock::Info(t) if t == "No providers configured.")),
+        "said in the transcript, not a modal"
+    );
+}
+
+#[test]
+fn sessions_reply_sorts_newest_first_and_opens_the_picker() {
+    let mut app = AppState::default();
+    handle_command(&mut app, Command::ListSessions);
+    reply(
+        &mut app,
+        json!({"sessions":[
+            {"path":"old.jsonl","mtimeSecs":1000,"entryCount":3,"sizeKb":12},
+            {"path":"new.jsonl","mtimeSecs":9000,"entryCount":40,"sizeKb":2048},
+            {"path":"mid.jsonl","mtimeSecs":5000,"entryCount":7,"sizeKb":100}
+        ]}),
+    );
+    assert_eq!(app.open_modal, ModalId::Sessions);
+    let paths: Vec<&str> = app.sessions.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        vec!["new.jsonl", "mid.jsonl", "old.jsonl"],
+        "newest first"
+    );
+    assert_eq!(app.sessions[1].entry_count, 7);
+    assert_eq!(app.sessions[0].size_kb, 2048);
+}
+
+#[test]
+fn no_sessions_is_an_info_line_and_no_modal() {
+    let mut app = AppState::default();
+    handle_command(&mut app, Command::ListSessions);
+    reply(&mut app, json!({"sessions":[]}));
+    assert_eq!(app.open_modal, ModalId::None);
+    assert!(app.transcript.blocks().iter().any(
+        |b| matches!(b, crate::app::block::ChatBlock::Info(t) if t == "No previous sessions.")
+    ),);
+}
+
+#[test]
+fn tools_reply_opens_the_inspector_with_pretty_parameters() {
+    let mut app = AppState::default();
+    handle_command(&mut app, Command::Tools);
+    reply(
+        &mut app,
+        json!({"tools":[
+            {"name":"read_file","description":"Reads a file","risk":"low",
+             "parameters":{"type":"object","properties":{"path":{"type":"string"}}}},
+            {"name":"think","description":"","risk":"","parameters":null}
+        ]}),
+    );
+    assert_eq!(app.open_modal, ModalId::Tools);
+    assert_eq!(app.tools.len(), 2);
+    // Pretty-printed - and note: serde_json's Value sorts keys (a B-tree
+    // by default), so "properties" comes before "type". rho-egui does the
+    // same, with the same call; the assertion is the shape, not the order.
+    let params = &app.tools[0].parameters;
+    assert!(
+        params.starts_with(
+            "{
+  \""
+        ),
+        "indented: {params:?}"
+    );
+    assert!(params.contains("\"type\": \"object\""), "{params:?}");
+    assert!(params.contains("\"path\""), "{params:?}");
+    assert_eq!(params.lines().count(), 8, "pretty: one line per token");
+    assert_eq!(
+        app.tools[1].parameters, "",
+        "null parameters: empty, not 'null' the string"
+    );
+    assert_eq!(app.tools[1].risk, "");
+}
+
+#[test]
+fn the_three_lists_are_pure_information_and_change_nothing_else() {
+    // A list reply must not touch busy, the transcript, or the usage.
+    let mut app = AppState::default();
+    handle_command(&mut app, Command::Tools);
+    reply(&mut app, json!({"tools":[]}));
+    assert!(!app.busy);
+    assert!(app.transcript.blocks().is_empty());
+    assert_eq!(
+        app.open_modal,
+        ModalId::Tools,
+        "an empty tool list still opens the inspector - it says so itself"
+    );
 }

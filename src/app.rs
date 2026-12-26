@@ -299,6 +299,10 @@ pub struct AppState {
     /// The branch roster (`listBranches`), and the generation that makes
     /// a delayed reply harmless: a reply for an older generation is dropped.
     pub branches: Vec<agent::BranchEntry>,
+    /// The three lists their modals show, filled by their replies.
+    pub providers: Vec<agent::ProviderEntry>,
+    pub sessions: Vec<agent::SessionEntry>,
+    pub tools: Vec<agent::ToolEntry>,
     pub roster_generation: u64,
     /// The generation for `getHistory`, bumped whenever the transcript is
     /// cleared, so a delayed history cannot reintroduce a previous branch.
@@ -348,6 +352,9 @@ impl Default for AppState {
             steer_count: 0,
             working_start: None,
             branches: Vec::new(),
+            providers: Vec::new(),
+            sessions: Vec::new(),
+            tools: Vec::new(),
             roster_generation: 0,
             history_generation: 0,
             branch_selected: None,
