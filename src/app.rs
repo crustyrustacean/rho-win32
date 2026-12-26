@@ -29,13 +29,18 @@
 pub mod agent;
 pub mod block;
 pub mod history;
+pub mod layout;
 pub mod rpc;
 pub mod store;
+pub mod text;
 pub mod usage;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod history_state_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod layout_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod model_tests;

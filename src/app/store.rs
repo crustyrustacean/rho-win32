@@ -41,6 +41,17 @@ impl Transcript {
         }
     }
 
+    /// Flip the expanded flag of a response or tool-call block. Other
+    /// blocks, and out-of-range indices, are left alone.
+    pub fn toggle_expand(&mut self, index: usize) {
+        if let Some(block) = self.blocks.get_mut(index)
+            && let ChatBlock::Response { expanded, .. } | ChatBlock::ToolCall { expanded, .. } =
+                block
+        {
+            *expanded = !*expanded;
+        }
+    }
+
     /// The blocks, for layout and tests.
     pub fn blocks(&self) -> &[ChatBlock] {
         &self.blocks
@@ -219,6 +230,36 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["restored", "answer", "new turn"]);
+    }
+
+    #[test]
+    fn toggle_expand_flips_response_and_tool_call_and_ignores_the_rest() {
+        let mut t = Transcript::default();
+        t.push(ChatBlock::Info("not expandable".into()));
+        t.push(ChatBlock::Response {
+            text: "a".into(),
+            expanded: false,
+        });
+        t.push(ChatBlock::ToolCall {
+            name: "t".into(),
+            args: String::new(),
+            status: ToolStatus::Success,
+            output: None,
+            expanded: false,
+        });
+        t.toggle_expand(0);
+        t.toggle_expand(1);
+        t.toggle_expand(2);
+        t.toggle_expand(9);
+        assert!(matches!(t.blocks()[0], ChatBlock::Info(_)));
+        assert!(matches!(
+            t.blocks()[1],
+            ChatBlock::Response { expanded: true, .. }
+        ));
+        assert!(matches!(
+            t.blocks()[2],
+            ChatBlock::ToolCall { expanded: true, .. }
+        ));
     }
 
     fn tool_names(t: &Transcript) -> Vec<(String, String)> {

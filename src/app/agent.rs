@@ -470,6 +470,7 @@ impl AppState {
                     self.current_cwd
                 )));
                 let mut effects = Effects::none();
+                effects.extend(self.request_history(None));
                 effects.extend(self.replace_session_stats());
                 effects.extend(self.request_roster(false));
                 effects

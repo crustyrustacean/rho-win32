@@ -1,0 +1,440 @@
+//! The `visible_text` half of rho-egui's `history_tests`, and the chat
+//! view's display rules, over rows instead of egui shapes.
+
+use super::block::{ApprovalResolution, ChatBlock, ToolStatus};
+use super::layout::{Action, Frame, Row, Style, block_rows};
+use super::rpc;
+use super::rpc::{RequestKind, RhoEvent};
+use super::{AppState, Effect, Effects};
+use serde_json::json;
+
+/// The text a frame would show: every `Row::Text`, joined by spaces.
+fn visible_text(app: &AppState) -> String {
+    app.transcript
+        .blocks()
+        .iter()
+        .enumerate()
+        .flat_map(|(i, b)| block_rows(i, b, app.redirect_texts.get(&i).map(String::as_str)).1)
+        .filter_map(|r| match r {
+            Row::Text(t, _) => Some(t),
+            Row::Button { label, .. } => Some(label),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Route a reply through the parser as if rho had sent it for request `1`.
+fn deliver(app: &mut AppState, kind: RequestKind, fixture: serde_json::Value) -> Effects {
+    let mut line = fixture;
+    line["id"] = json!(1);
+    let mut pending = super::rpc::Pending::default();
+    pending.insert(1, kind);
+    match super::rpc::parse_line(&line.to_string(), &mut pending) {
+        Some(RhoEvent::Response { kind, result }) => app.handle_response(kind, result),
+        Some(RhoEvent::RequestError { kind, error }) => {
+            app.handle_event(RhoEvent::RequestError { kind, error })
+        }
+        _ => panic!("fixture did not parse as a reply: {line}"),
+    }
+}
+
+/// The history request the app actually made, taken from its effects -
+/// so a reply is answered to the real `cursor`, as the pending map would.
+fn outstanding_history(effects: &Effects) -> RequestKind {
+    effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Send(
+                rpc @ rpc::Request {
+                    kind: RequestKind::GetHistory { .. },
+                    ..
+                },
+            ) => Some(rpc.kind.clone()),
+            _ => None,
+        })
+        .expect("a getHistory request")
+}
+
+fn switch_to(app: &mut AppState, cursor: &str) -> RequestKind {
+    let effects = app.handle_response(
+        RequestKind::SwitchBranch {
+            cursor_id: cursor.into(),
+        },
+        json!({"cursorId":cursor}),
+    );
+    outstanding_history(&effects)
+}
+
+fn resume(app: &mut AppState) -> RequestKind {
+    let effects = app.handle_response(
+        RequestKind::ResumeSession {
+            path: String::new(),
+        },
+        json!({"path":"a.jsonl", "cwd":".", "model":"mock", "entryCount":2}),
+    );
+    outstanding_history(&effects)
+}
+
+/// Deliver a reply to an outstanding `getHistory`.
+fn history(app: &mut AppState, request: RequestKind, fixture: serde_json::Value) {
+    deliver(app, request, fixture);
+}
+
+#[test]
+fn restored_originals_show_resolution_indicators() {
+    let mut app = AppState::default();
+    let req = switch_to(&mut app, "b");
+    history(
+        &mut app,
+        req,
+        json!({"result":{"cursorId":"b","entries":[
+            {"entryId":"1","role":"user","content":"original","resolution":"compacted"},
+            {"entryId":"2","role":"assistant","content":"decision","toolCalls":[],"resolution":"pinned"}
+        ]}}),
+    );
+    let text = visible_text(&app).to_lowercase();
+    assert!(
+        text.contains("pinned") && text.contains("compacted"),
+        "{text}"
+    );
+}
+
+#[test]
+fn same_name_tools_are_collapsed_neutral_and_paired_by_id() {
+    let mut app = AppState::default();
+    let req = resume(&mut app);
+    history(
+        &mut app,
+        req,
+        json!({"result":{"cursorId":"a", "entries":[
+            {"entryId":"1","role":"assistant","content":"","resolution":"full","toolCalls":[
+                {"id":"a1","name":"echo_tool","arguments":"[1]"},
+                {"id":"a2","name":"echo_tool","arguments":"[2]"}]},
+            {"entryId":"2","role":"tool","toolCallId":"a2","content":"second-output","resolution":"full"},
+            {"entryId":"3","role":"tool","toolCallId":"a1","content":"first-output","resolution":"full"}
+        ]}}),
+    );
+    let blocks = app.transcript.blocks();
+    assert!(
+        !blocks
+            .iter()
+            .any(|b| matches!(b, ChatBlock::Approval { .. }))
+    );
+    let text = visible_text(&app);
+    assert_eq!(text.matches("echo_tool").count(), 2, "{text}");
+    assert!(!text.contains("-output"), "{text}");
+    for status in ["running", "done", "failed", "denied"] {
+        assert!(!text.contains(status), "{text}");
+    }
+    let first = blocks
+        .iter()
+        .position(
+            |b| matches!(b, ChatBlock::ToolCall { args, expanded: false, .. } if args == "[1]"),
+        )
+        .unwrap();
+    app.transcript.toggle_expand(first);
+    let expanded = visible_text(&app);
+    assert!(
+        expanded.contains("first-output") && !expanded.contains("second-output"),
+        "{expanded}"
+    );
+}
+
+#[test]
+fn mismatched_cursor_warns_without_loading_another_branch() {
+    let mut app = AppState::default();
+    let req = switch_to(&mut app, "b");
+    history(
+        &mut app,
+        req,
+        json!({"result":{"cursorId":"a","entries":[
+            {"entryId":"1","role":"user","content":"wrong branch","resolution":"full"}
+        ]}}),
+    );
+    // Info lines are fine; a user turn from the wrong branch is not.
+    assert!(
+        !app.transcript
+            .blocks()
+            .iter()
+            .any(|b| matches!(b, ChatBlock::User(_))),
+        "wrong branch was loaded: {:?}",
+        app.transcript.blocks()
+    );
+    assert!(
+        visible_text(&app).contains("different branch"),
+        "{}",
+        visible_text(&app)
+    );
+}
+
+#[test]
+fn recovery_event_shows_label_text_and_pin_after_switch() {
+    let mut app = AppState::default();
+    let req = switch_to(&mut app, "b");
+    history(
+        &mut app,
+        req,
+        json!({"result":{"cursorId":"b","entries":[
+            {"entryId":"2","role":"user","origin":"agentRecovery","content":"Retry the response.","resolution":"pinned"}
+        ]}}),
+    );
+    let text = visible_text(&app);
+    assert!(
+        text.contains("Agent recovery")
+            && text.contains("Retry the response.")
+            && text.contains("Pinned"),
+        "{text}"
+    );
+}
+
+#[test]
+fn recovery_words_without_origin_remain_an_ordinary_user_message() {
+    let mut app = AppState::default();
+    let req = resume(&mut app);
+    history(
+        &mut app,
+        req,
+        json!({"result":{"cursorId":"a", "entries":[
+            {"entryId":"1","role":"user","content":"Your previous response was empty.","resolution":"full"}
+        ]}}),
+    );
+    let text = visible_text(&app);
+    assert!(text.contains("Your previous response was empty."), "{text}");
+    assert!(!text.contains("Agent recovery"), "{text}");
+}
+
+// -- The chat view's own display rules, block by block --
+
+#[test]
+fn reasoning_shows_thinking_while_live_and_thought_with_time_once_done() {
+    let (frame, rows) = block_rows(
+        0,
+        &ChatBlock::ReasoningStreaming {
+            text: "half a thought".into(),
+        },
+        None,
+    );
+    assert_eq!(frame, Frame::None);
+    assert!(
+        rows.contains(&Row::Text("? thinking".into(), Style::Reasoning)),
+        "{rows:?}"
+    );
+    let (_, rows) = block_rows(
+        0,
+        &ChatBlock::Reasoning {
+            text: "whole thought".into(),
+            elapsed_secs: "3.2s".into(),
+        },
+        None,
+    );
+    assert!(
+        rows.contains(&Row::Text("? thought · 3.2s".into(), Style::Reasoning)),
+        "{rows:?}"
+    );
+}
+
+fn approval(resolution: ApprovalResolution) -> ChatBlock {
+    ChatBlock::Approval {
+        tool: "bash".into(),
+        arguments: "ls".into(),
+        risk: "high".into(),
+        resolution,
+    }
+}
+
+fn tool_call(status: ToolStatus, output: Option<&str>) -> ChatBlock {
+    ChatBlock::ToolCall {
+        name: "bash".into(),
+        args: "ls".into(),
+        status,
+        output: output.map(str::to_owned),
+        expanded: false,
+    }
+}
+
+#[test]
+fn a_pending_approval_offers_three_actions_and_shows_its_redirect_draft() {
+    let (frame, rows) = block_rows(4, &approval(ApprovalResolution::Pending), Some("use tabs"));
+    assert_eq!(frame, Frame::Approval);
+    assert_eq!(rows[0], Row::Text("bash ls (high)".into(), Style::Tool));
+    assert!(
+        rows.contains(&Row::Button {
+            label: "Approve".into(),
+            action: Action::Approve(4)
+        }),
+        "{rows:?}"
+    );
+    assert!(
+        rows.contains(&Row::Button {
+            label: "Deny".into(),
+            action: Action::Deny(4)
+        }),
+        "{rows:?}"
+    );
+    assert!(
+        rows.contains(&Row::Input {
+            draft: "use tabs".into(),
+            action: Action::Redirect(4)
+        }),
+        "{rows:?}"
+    );
+    for (resolution, stamp) in [
+        (ApprovalResolution::Approved, "✓ approved"),
+        (ApprovalResolution::Denied, "✗ denied"),
+        (
+            ApprovalResolution::Redirected("do it softer".into()),
+            "↪ redirected: do it softer",
+        ),
+    ] {
+        let (_, rows) = block_rows(4, &approval(resolution), None);
+        assert!(
+            rows.iter()
+                .any(|row| matches!(row, Row::Text(t, Style::Note) if t == stamp)),
+            "{stamp:?} not in {rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|r| matches!(r, Row::Button { .. })),
+            "a resolved approval still offers buttons: {rows:?}"
+        );
+    }
+}
+
+#[test]
+fn a_recorded_tool_call_collapses_to_a_button_and_expands_to_args_and_output() {
+    let block = ChatBlock::ToolCall {
+        name: "read_file".into(),
+        args: "{\"path\":\"a\"}".into(),
+        status: ToolStatus::Recorded(None),
+        output: Some("contents".into()),
+        expanded: false,
+    };
+    let (frame, rows) = block_rows(2, &block, None);
+    assert_eq!(frame, Frame::Tool);
+    assert_eq!(
+        rows,
+        vec![Row::Button {
+            label: "▸ read_file · Recorded".into(),
+            action: Action::ExpandToggle(2)
+        }]
+    );
+    let ChatBlock::ToolCall {
+        name,
+        args,
+        status,
+        output,
+        ..
+    } = block
+    else {
+        unreachable!()
+    };
+    let expanded = ChatBlock::ToolCall {
+        name,
+        args,
+        status,
+        output,
+        expanded: true,
+    };
+    let (_, rows) = block_rows(2, &expanded, None);
+    assert!(
+        rows.contains(&Row::Text("{\"path\":\"a\"}".into(), Style::Output)),
+        "{rows:?}"
+    );
+    assert!(
+        rows.contains(&Row::Text("contents".into(), Style::Output)),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_live_tool_call_shows_name_args_and_status_in_one_line() {
+    let (frame, rows) = block_rows(0, &tool_call(ToolStatus::Pending, None), None);
+    assert_eq!(frame, Frame::Tool);
+    assert_eq!(
+        rows,
+        vec![Row::Text("bash ls ⟳ running".into(), Style::Tool)]
+    );
+    let failed = tool_call(ToolStatus::Error, Some("boom"));
+    let (frame, rows) = block_rows(0, &failed, None);
+    assert_eq!(frame, Frame::ToolFailed);
+    assert_eq!(rows[0], Row::Text("bash ls ✗ failed".into(), Style::Tool));
+    assert!(
+        rows.contains(&Row::Text("boom".into(), Style::Output)),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn long_text_offers_expand_and_collapse_but_short_text_does_not() {
+    // Response: collapsed shows the head + a toggle; expanded shows all + a toggle.
+    let long: String = (0..300).map(|_| "line\n").collect(); // 1500 chars > RESPONSE_CAP? no - make it bigger
+    let long = long.repeat(10); // 15_000 chars
+    assert!(long.chars().count() > 12_000);
+    let collapsed = ChatBlock::Response {
+        text: long.clone(),
+        expanded: false,
+    };
+    let (_, rows) = block_rows(0, &collapsed, None);
+    assert!(
+        rows.contains(&Row::Button {
+            label: "Expand".into(),
+            action: Action::ExpandToggle(0)
+        }),
+        "{rows:?}"
+    );
+    assert!(
+        matches!(&rows[0], Row::Text(t, Style::Response) if t.contains("more chars")),
+        "collapsed shows the head with a note: {rows:?}"
+    );
+    let expanded = ChatBlock::Response {
+        text: long,
+        expanded: true,
+    };
+    let (_, rows) = block_rows(0, &expanded, None);
+    assert!(
+        rows.contains(&Row::Button {
+            label: "Collapse".into(),
+            action: Action::ExpandToggle(0)
+        }),
+        "{rows:?}"
+    );
+
+    let short = ChatBlock::Response {
+        text: "hi".into(),
+        expanded: false,
+    };
+    let (_, rows) = block_rows(0, &short, None);
+    assert!(
+        !rows.iter().any(|r| matches!(r, Row::Button { .. })),
+        "short text needs no toggle: {rows:?}"
+    );
+
+    // Tool output over its own cap: a toggle when expanded, none when collapsed.
+    let out = "x".repeat(11_000);
+    let make = |expanded| ChatBlock::ToolCall {
+        name: "bash".into(),
+        args: String::new(),
+        status: ToolStatus::Success,
+        output: Some(out.clone()),
+        expanded,
+    };
+    let tool = make(true);
+    let (_, rows) = block_rows(3, &tool, None);
+    assert!(
+        rows.contains(&Row::Button {
+            label: "Collapse".into(),
+            action: Action::ExpandToggle(3)
+        }),
+        "{rows:?}"
+    );
+    let collapsed_tool = make(false);
+    let (_, rows) = block_rows(3, &collapsed_tool, None);
+    assert!(
+        !rows.iter().any(|r| matches!(r, Row::Button { .. })),
+        "a collapsed live tool shows the head with no toggle: {rows:?}"
+    );
+    assert!(
+        matches!(&rows[1], Row::Text(t, Style::Output) if t.contains("more chars")),
+        "{rows:?}"
+    );
+}
