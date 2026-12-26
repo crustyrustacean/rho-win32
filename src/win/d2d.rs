@@ -50,8 +50,8 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_METRICS, DWriteCreateFactory, IDWriteFactory,
-    IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_TEXT_METRICS, DWriteCreateFactory,
+    IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::ValidateRect;
@@ -78,8 +78,7 @@ const DOC_FONT_SIZE: f32 = 14.0;
 const STATUS_HEIGHT: f32 = 24.0;
 const STATUS_FONT_SIZE: f32 = 11.5;
 /// The composer band between the transcript and the status strip, and
-/// its text size, in DIPs. Two lines of room: a prompt with a newline
-/// in it still reads without scrolling.
+/// its text size, in DIPs. The band grows from this minimum.
 const COMPOSER_HEIGHT: f32 = 52.0;
 const COMPOSER_FONT_SIZE: f32 = 13.0;
 /// The composer box's inset from its band, and the text's from the box.
@@ -133,11 +132,16 @@ fn nth_row(
 /// margin, top at the body's top plus a margin - and never past the
 /// body's bottom. A card taller than the body is clipped by the draw;
 /// what fits is what shows.
-pub(super) fn modal_card(content_h: f32, width: f32, window_h: f32, header_h: f32) -> D2D_RECT_F {
+pub(super) fn modal_card(
+    content_h: f32,
+    width: f32,
+    composer_top: f32,
+    header_h: f32,
+) -> D2D_RECT_F {
     let card_w = (width - 2.0 * MARGIN).clamp(0.0, MODAL_MAX_W);
     let left = ((width - card_w) / 2.0).max(MARGIN);
     let top = header_h + MARGIN;
-    let body_bottom = window_h - STATUS_HEIGHT - COMPOSER_HEIGHT - MARGIN;
+    let body_bottom = composer_top - MARGIN;
     let bottom = (top + content_h + 2.0 * MODAL_PAD).min(body_bottom);
     D2D_RECT_F {
         left,
@@ -159,13 +163,12 @@ fn band(frame_width: f32, top: f32, bottom: f32) -> D2D_RECT_F {
 /// Where the composer box is drawn for a frame of this size, in DIPs:
 /// inside its band, inset by the margin and the composer's own pad.
 /// One function, so the draw and the click test cannot disagree.
-fn composer_box(frame_width: f32, frame_height: f32) -> D2D_RECT_F {
-    let composer_top = frame_height - STATUS_HEIGHT - COMPOSER_HEIGHT;
+fn composer_box(frame_width: f32, frame_height: f32, composer_top: f32) -> D2D_RECT_F {
     D2D_RECT_F {
         left: MARGIN,
         top: composer_top + COMPOSER_PAD,
         right: frame_width - MARGIN,
-        bottom: composer_top + COMPOSER_HEIGHT - COMPOSER_PAD,
+        bottom: frame_height - STATUS_HEIGHT - COMPOSER_PAD,
     }
 }
 
@@ -200,6 +203,10 @@ pub(super) struct Frame {
     /// Whether that text is a draft (drawn in the ink) or a placeholder
     /// (drawn faint).
     composer_is_draft: bool,
+    /// Keep the insertion point even between blinks so scrolling stays put.
+    composer_caret_utf16: u32,
+    show_caret: bool,
+    redirect_caret: Option<usize>,
     /// The open modal's rows, as the app lays them out. Empty when no
     /// modal is open.
     modal: Vec<app::layout::Row>,
@@ -226,6 +233,9 @@ impl Frame {
             scroll_offset: 0.0,
             composer: Vec::new(),
             composer_is_draft: false,
+            composer_caret_utf16: 0,
+            show_caret: false,
+            redirect_caret: None,
             modal: Vec::new(),
             modal_sel: None,
         }
@@ -249,6 +259,17 @@ pub(super) fn frame(state: &app::AppState) -> Frame {
         scroll_offset: state.scroll.resolved(),
         composer: app::layout::composer_text(state).encode_utf16().collect(),
         composer_is_draft: !state.composer.text.is_empty(),
+        composer_caret_utf16: state.composer.text
+            [..state.composer.caret.min(state.composer.text.len())]
+            .encode_utf16()
+            .count() as u32,
+        show_caret: state.composer.focused
+            && state.caret_visible
+            && state.open_modal == app::agent::ModalId::None
+            && state.redirect_focus.is_none(),
+        redirect_caret: state
+            .redirect_focus
+            .filter(|_| state.caret_visible && state.open_modal == app::agent::ModalId::None),
         modal: app::layout::modal_rows(state).1,
         modal_sel: state.modal_sel,
     }
@@ -311,8 +332,10 @@ pub(super) struct D2dRenderer {
     scroll_offset: f32,
     /// The transcript's total height, in DIPs.
     content_height: f32,
-    /// The window's height at the last layout, in DIPs.
-    window_h: f32,
+    /// Shared boundary for transcript, modal and input hit testing.
+    composer_top: f32,
+    composer_scroll: f32,
+    caret_rect: D2D_RECT_F,
 }
 
 /// One row of the transcript, flattened for drawing.
@@ -326,8 +349,9 @@ struct FlatRow {
     /// A button's label or an input's draft, laid out - built in
     /// `layout_rows`, never inside the draw ([PAIN] #35).
     label: Option<IDWriteTextLayout>,
-    /// The keyboard cursor is on this row (the modal only; the
-    /// transcript has no cursor). Drawn marked.
+    /// Draft end in layout coordinates, retained between blinks for scrolling.
+    input_end: Option<(Vector2, bool)>,
+    /// The modal's keyboard selection.
     selected: bool,
     /// Which `Row` this flat line came from - an index into the
     /// transcript's (or modal's) rows as laid out. A wrapped text row
@@ -424,7 +448,9 @@ impl D2dRenderer {
             header_line_h,
             scroll_offset: 0.0,
             content_height: 0.0,
-            window_h: 0.0,
+            composer_top: 0.0,
+            composer_scroll: 0.0,
+            caret_rect: D2D_RECT_F::default(),
             composer_format,
         })
     }
@@ -534,10 +560,6 @@ impl D2dRenderer {
     /// target exists and survives its loss. Retained until the next call;
     /// queries against it are the upgrade surface (see the tests).
     pub(super) fn layout(&mut self, frame: &Frame, width_dip: f32, height_dip: f32) -> Result<()> {
-        self.window_h = height_dip;
-        // Resolved here, with every other rect, so a click is answered
-        // from the same geometry the next paint will draw.
-        self.composer_rect = Some(composer_box(width_dip, height_dip));
         self.scroll_offset = frame.scroll_offset;
         let text_w = (width_dip - 2.0 * MARGIN).max(0.0);
         // SAFETY: plain DWrite calls; factories and formats are live.
@@ -567,13 +589,50 @@ impl D2dRenderer {
         // SAFETY: plain DWrite call; the factory and format are live.
         unsafe {
             let composer_w = (width_dip - 2.0 * MARGIN - 2.0 * COMPOSER_PAD).max(0.0);
-            let composer_h = (COMPOSER_HEIGHT - 2.0 * COMPOSER_PAD).max(0.0);
-            self.composer_layout = Some(self.dwrite.CreateTextLayout(
+            let layout = self.dwrite.CreateTextLayout(
                 &frame.composer,
                 &self.composer_format,
                 composer_w,
-                composer_h,
-            )?);
+                f32::MAX,
+            )?;
+            let mut text = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut text)?;
+            let mut hit = DWRITE_HIT_TEST_METRICS::default();
+            let (mut x, mut y) = (0.0, 0.0);
+            layout.HitTestTextPosition(
+                frame.composer_caret_utf16,
+                false,
+                &mut x,
+                &mut y,
+                &mut hit,
+            )?;
+            let line = hit.height.max(COMPOSER_FONT_SIZE);
+            let limit = (height_dip / 3.0).clamp(COMPOSER_HEIGHT, 192.0);
+            let content = text.height.max(y + line);
+            let height = if frame.composer_is_draft {
+                (content.ceil() + 4.0 * COMPOSER_PAD).clamp(COMPOSER_HEIGHT, limit)
+            } else {
+                COMPOSER_HEIGHT
+            };
+            self.composer_top = height_dip - STATUS_HEIGHT - height;
+            let rect = composer_box(width_dip, height_dip, self.composer_top);
+            let visible = height - 4.0 * COMPOSER_PAD;
+            // Follow the insertion line in both directions, also after resize/deletion.
+            self.composer_scroll = self
+                .composer_scroll
+                .max(y + line - visible)
+                .min(y)
+                .min((content - visible).max(0.0));
+            let left = rect.left + COMPOSER_PAD + x;
+            let top = rect.top + COMPOSER_PAD + y - self.composer_scroll;
+            self.caret_rect = D2D_RECT_F {
+                left,
+                top,
+                right: left + 1.5,
+                bottom: top + line,
+            };
+            self.composer_rect = Some(rect);
+            self.composer_layout = Some(layout);
         }
         self.layout_rows(frame, width_dip)?;
         self.layout_modal(frame, width_dip)
@@ -626,7 +685,12 @@ impl D2dRenderer {
         let (placed, content_h) =
             app::layout::place(&[(app::layout::Frame::None, rows.clone())], &heights, &m);
         let placed = placed.into_iter().next().unwrap_or_default();
-        let card = modal_card(content_h, width_dip, self.window_h, self.header_height());
+        let card = modal_card(
+            content_h,
+            width_dip,
+            self.composer_top,
+            self.header_height(),
+        );
         self.modal_card = Some(card);
         let left = card.left + MODAL_PAD;
         // A panel taller than the card keeps its trailing buttons in
@@ -707,6 +771,7 @@ impl D2dRenderer {
                 kind,
                 style,
                 text,
+                input_end: None,
                 selected: frame.modal_sel == Some(ti),
                 label: if is_text {
                     None
@@ -802,6 +867,7 @@ impl D2dRenderer {
                     btn_x = inner_left;
                     btn_top = p.top;
                 }
+                let mut input_end = None;
                 let (kind, style, label, text) = match row {
                     app::layout::Row::Text(_, style) => (RowKind::Text, *style, None, Some(ti)),
                     // One line, never wrapping: the width is the layout's.
@@ -819,7 +885,11 @@ impl D2dRenderer {
                         }),
                         None,
                     ),
-                    app::layout::Row::Input { draft, hint, .. } => (
+                    app::layout::Row::Input {
+                        draft,
+                        hint,
+                        action,
+                    } => (
                         RowKind::Input,
                         // The hint is the faint ink; the draft, the output's.
                         if draft.is_empty() {
@@ -830,12 +900,24 @@ impl D2dRenderer {
                         Some(unsafe {
                             // SAFETY: plain DWrite call; factory and format are live.
                             let shown = if draft.is_empty() { hint } else { draft };
-                            self.dwrite.CreateTextLayout(
-                                &shown.encode_utf16().collect::<Vec<_>>(),
+                            let shown: Vec<_> = shown.encode_utf16().collect();
+                            let layout = self.dwrite.CreateTextLayout(
+                                &shown,
                                 &self.doc_format,
                                 (inner_right - inner_left - 2.0 * m.padding).max(0.0),
-                                m.input_h,
-                            )?
+                                f32::MAX,
+                            )?;
+                            let pos = if draft.is_empty() {
+                                0
+                            } else {
+                                shown.len() as u32
+                            };
+                            let (mut x, mut y) = (0.0, 0.0);
+                            let mut hit = DWRITE_HIT_TEST_METRICS::default();
+                            layout.HitTestTextPosition(pos, false, &mut x, &mut y, &mut hit)?;
+                            let visible = matches!(action, app::layout::Action::FocusRedirect(i) if Some(*i) == frame.redirect_caret);
+                            input_end = Some((Vector2 { x, y }, visible));
+                            layout
                         }),
                         None,
                     ),
@@ -874,6 +956,7 @@ impl D2dRenderer {
                     style,
                     kind,
                     label,
+                    input_end,
                     selected: false,
                     row: row_i,
                 });
@@ -925,6 +1008,9 @@ impl D2dRenderer {
         // mutable borrow of self) can coexist with reading them.
         // Read before `target` borrows self mutably below.
         let header_h = self.header_height();
+        let composer_top = self.composer_top;
+        let composer_scroll = self.composer_scroll;
+        let caret_rect = frame.show_caret.then_some(self.caret_rect);
         let taken = Taken {
             flat: std::mem::take(&mut self.flat),
             row_layouts: std::mem::take(&mut self.row_layouts),
@@ -967,6 +1053,7 @@ impl D2dRenderer {
             // across frames, their colors are not. (The alternative -
             // a brush per color per frame - was the GDI habit, retired.)
             target.header.SetColor(&color(frame.theme.header));
+
             target.body.SetColor(&color(frame.theme.paper));
             target.marker.SetColor(&color(frame.theme.marker));
             target.ink.SetColor(&color(frame.theme.header_text));
@@ -984,7 +1071,6 @@ impl D2dRenderer {
                 .FillRectangle(&band(frame_width, 0.0, header_h), &target.header);
             // The canvas: everything between the two strips. Defined
             // once - it is the body's fill and, below, its clip.
-            let composer_top = frame_height - STATUS_HEIGHT - COMPOSER_HEIGHT;
             let body = band(frame_width, header_h, composer_top);
             target.rt.FillRectangle(&body, &target.body);
             // The transcript column, from the top of the body, in the
@@ -1086,9 +1172,17 @@ impl D2dRenderer {
             // Chrome, like the strips: outside every clip.
             let composer_band = band(frame_width, composer_top, frame_height - STATUS_HEIGHT);
             target.rt.FillRectangle(&composer_band, &target.body);
-            let box_rect = composer_box(frame_width, frame_height);
+            let box_rect = composer_box(frame_width, frame_height, composer_top);
             target.fill.SetColor(&color(frame.palette.edge));
             target.rt.DrawRectangle(&box_rect, &target.fill, 1.0, None);
+            let clip = D2D_RECT_F {
+                top: box_rect.top + COMPOSER_PAD,
+                bottom: box_rect.bottom - COMPOSER_PAD,
+                ..box_rect
+            };
+            target
+                .rt
+                .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
             if let Some(layout) = &taken.composer_layout {
                 target.fill.SetColor(&color(if frame.composer_is_draft {
                     frame.palette.ink(app::layout::Style::User)
@@ -1098,13 +1192,17 @@ impl D2dRenderer {
                 target.rt.DrawTextLayout(
                     Vector2 {
                         x: box_rect.left + COMPOSER_PAD,
-                        y: box_rect.top + COMPOSER_PAD,
+                        y: box_rect.top + COMPOSER_PAD - composer_scroll,
                     },
                     layout,
                     &target.fill,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
                 );
             }
+            if let Some(caret) = caret_rect {
+                target.rt.FillRectangle(&caret, &target.doc_ink);
+            }
+            target.rt.PopAxisAlignedClip();
 
             // The status strip: a rule on top, the header's background
             // (it is chrome, like the header), and the panes laid out
@@ -1184,8 +1282,7 @@ impl D2dRenderer {
     /// height of the last layout: the body minus the top margin and the
     /// gap above the status strip.
     pub(super) fn viewport_height(&self) -> f32 {
-        (self.window_h - self.header_height() - STATUS_HEIGHT - COMPOSER_HEIGHT - 2.0 * MARGIN)
-            .max(0.0)
+        (self.composer_top - self.header_height() - 2.0 * MARGIN).max(0.0)
     }
 
     /// How many frame fills and rows the last layout produced.
@@ -1249,7 +1346,7 @@ impl D2dRenderer {
         at: app::Point,
         scroll: f32,
     ) -> Option<app::layout::Action> {
-        let composer_top = self.window_h - STATUS_HEIGHT - COMPOSER_HEIGHT;
+        let composer_top = self.composer_top;
         if at.y < self.header_height() || at.y >= composer_top {
             return None;
         }
@@ -1499,16 +1596,30 @@ fn draw_rows(
                     target.row_ink.SetColor(&color(palette.edge));
                     target.rt.DrawRectangle(&r, &target.row_ink, 1.0, None);
                     if let Some(l) = &row.label {
+                        target
+                            .rt
+                            .PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED);
                         target.row_ink.SetColor(&color(ink));
                         target.rt.DrawTextLayout(
                             Vector2 {
                                 x: r.left + 8.0,
-                                y: r.top + 4.0,
+                                y: r.top + 4.0 - row.input_end.map_or(0.0, |(end, _)| end.y),
                             },
                             l,
                             &target.row_ink,
                             D2D1_DRAW_TEXT_OPTIONS_NONE,
                         );
+                        if let Some((end, true)) = row.input_end {
+                            let left = (r.left + 8.0 + end.x).min(r.right - 3.0);
+                            let caret = D2D_RECT_F {
+                                left,
+                                right: left + 1.5,
+                                top: r.top + 4.0,
+                                bottom: r.bottom - 4.0,
+                            };
+                            target.rt.FillRectangle(&caret, &target.doc_ink);
+                        }
+                        target.rt.PopAxisAlignedClip();
                     }
                 }
             }
@@ -1707,6 +1818,7 @@ mod transcript_tests {
         };
         let rows = vec![
             FlatRow {
+                input_end: None,
                 rect: rect(10.0, 10.0, 300.0, 26.0),
                 kind: RowKind::Text,
                 style: Style::Response,
@@ -1716,6 +1828,7 @@ mod transcript_tests {
                 row: 0,
             },
             FlatRow {
+                input_end: None,
                 rect: rect(10.0, 30.0, 80.0, 54.0),
                 kind: RowKind::Button,
                 style: Style::Button,
@@ -1725,6 +1838,7 @@ mod transcript_tests {
                 row: 0,
             },
             FlatRow {
+                input_end: None,
                 rect: rect(88.0, 30.0, 150.0, 54.0),
                 kind: RowKind::Button,
                 style: Style::Button,
@@ -1734,6 +1848,7 @@ mod transcript_tests {
                 row: 0,
             },
             FlatRow {
+                input_end: None,
                 rect: rect(10.0, 60.0, 300.0, 84.0),
                 kind: RowKind::Input,
                 style: Style::Button,
@@ -1937,6 +2052,33 @@ mod transcript_tests {
         );
     }
 
+    #[test]
+    fn multiline_composer_grows_upward_and_reserves_transcript_space() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let mut f = frame_with(vec![]);
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        let compact = r.composer_rect().unwrap();
+        let viewport = r.viewport_height();
+        f.composer_is_draft = true;
+        f.composer = "first\nsecond\n".encode_utf16().collect();
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        let expanded = r.composer_rect().unwrap();
+        assert!(expanded.top < compact.top);
+        assert_eq!(expanded.bottom, compact.bottom);
+        assert_eq!(viewport - r.viewport_height(), compact.top - expanded.top);
+        f.composer = "wrapped words ".repeat(200).encode_utf16().collect();
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        let capped = r.composer_rect().unwrap();
+        assert!(capped.top < expanded.top && capped.bottom - capped.top <= 200.0);
+        f.composer_caret_utf16 = f.composer.len() as u32;
+        r.layout(&f, 400.0, 600.0).expect("last line");
+        assert!(r.composer_scroll > 0.0);
+        assert!(r.caret_rect.bottom <= capped.bottom);
+        f.composer_caret_utf16 = 0;
+        r.layout(&f, 400.0, 600.0).expect("first line");
+        assert_eq!(r.composer_scroll, 0.0);
+    }
+
     /// The composer box knows where it was drawn: a click inside it is
     /// the composer's (the app focuses it), a click anywhere else is
     /// not. The renderer answers "in or out" from the rect it drew;
@@ -2100,6 +2242,29 @@ mod transcript_tests {
             400.0 - 2.0 * MARGIN - 2.0 * 8.0,
             "text width is the column minus the frame's padding"
         );
+    }
+
+    #[test]
+    fn redirect_caret_tracks_the_draft_not_the_hint() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let input = |draft: &str| Row::Input {
+            draft: draft.into(),
+            hint: "instructions".into(),
+            action: Action::FocusRedirect(2),
+        };
+        let mut f = frame_with(vec![block(app::layout::Frame::Approval, vec![input("")])]);
+        f.redirect_caret = Some(2);
+        r.layout(&f, 400.0, 600.0).unwrap();
+        let (start, visible) = r.flat[0].input_end.unwrap();
+        assert!(visible && start.x == 0.0);
+        f.transcript[0].rows[0] = input("first\nsecond ");
+        r.layout(&f, 400.0, 600.0).unwrap();
+        let (end, visible) = r.flat[0].input_end.unwrap();
+        assert!(visible && end.x > 0.0 && end.y > 0.0);
+        f.redirect_caret = None;
+        r.layout(&f, 400.0, 600.0).unwrap();
+        let (hidden, visible) = r.flat[0].input_end.unwrap();
+        assert!(!visible && hidden.y == end.y);
     }
 
     #[test]

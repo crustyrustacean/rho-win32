@@ -58,6 +58,248 @@ fn the_header_and_status_strips_are_drawn_in_the_palettes_chrome_colour() {
 
 #[test]
 #[ignore = "launches the window; the gate runs it with --ignored"]
+fn model_picker_opens_a_native_win32_dialog_and_sets_the_chosen_model() {
+    support::run(
+        "models: Model > Choose model opens a native Win32 dialog and sets the chosen model",
+        || {
+            use rho_win32::app::Command;
+            use windows::Win32::Foundation::WPARAM;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                LB_GETCOUNT, LB_SETCURSEL, SendMessageW,
+            };
+
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            let pid = win::pid_of(app.hwnd);
+
+            app.command(id_of(Command::ChooseModel));
+            let dlg =
+                support::wait_for("the native Select Model dialog", support::secs(5), || {
+                    win::find_by_class(pid, "RhoWin32Dialog")
+                })?;
+            assert_eq!(win::text(dlg), "Select Model");
+            let btns = win::buttons(dlg);
+            assert!(
+                btns.iter().any(|(id, t)| *id == 1 && t == "Select"),
+                "Select button: {btns:?}"
+            );
+            assert!(
+                btns.iter().any(|(id, t)| *id == 2 && t == "Cancel"),
+                "Cancel button: {btns:?}"
+            );
+            let Some(list) = win::child_by_id(dlg, 102) else {
+                return support::fail("native LISTBOX child");
+            };
+            // SAFETY: plain LB_GETCOUNT query on a live LISTBOX handle.
+            let count = unsafe { SendMessageW(list, LB_GETCOUNT, None, None) }.0;
+            assert_eq!(count, 2, "fake-rho returns two models");
+
+            // Select the second model ("other") and press Select (IDOK = 1).
+            // SAFETY: plain LB_SETCURSEL on a live LISTBOX handle.
+            unsafe {
+                let _ = SendMessageW(list, LB_SETCURSEL, Some(WPARAM(1)), None);
+            }
+            win::press(dlg, 1)?;
+            support::wait_for("dialog to close", support::secs(5), || {
+                win::gone(dlg).then_some(())
+            })?;
+            app.wait_text("→ model:")?;
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn providers_menu_opens_a_native_win32_dialog_with_close_button() {
+    support::run(
+        "providers: Model > Providers opens a native Win32 read-only dialog with Close",
+        || {
+            use rho_win32::app::Command;
+            use windows::Win32::UI::WindowsAndMessaging::{LB_GETCOUNT, SendMessageW};
+
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            let pid = win::pid_of(app.hwnd);
+
+            app.command(id_of(Command::Providers));
+            let dlg = support::wait_for("the native Providers dialog", support::secs(5), || {
+                win::find_by_class(pid, "RhoWin32Dialog")
+            })?;
+            assert_eq!(win::text(dlg), "Providers");
+            let btns = win::buttons(dlg);
+            assert_eq!(btns, vec![(2, "Close".to_owned())]);
+            let Some(list) = win::child_by_id(dlg, 102) else {
+                return support::fail("native LISTBOX child");
+            };
+            // SAFETY: plain LB_GETCOUNT query on a live LISTBOX handle.
+            let count = unsafe { SendMessageW(list, LB_GETCOUNT, None, None) }.0;
+            assert_eq!(count, 2, "fake-rho returns two providers");
+
+            win::press(dlg, 2)?;
+            support::wait_for("dialog to close", support::secs(5), || {
+                win::gone(dlg).then_some(())
+            })?;
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn session_menu_opens_a_native_win32_dialog_and_resumes_the_chosen_session() {
+    support::run(
+        "sessions: Session > List sessions opens a native Win32 dialog with a listbox and Resume/Cancel",
+        || {
+            use rho_win32::app::Command;
+            use windows::Win32::UI::WindowsAndMessaging::{LB_GETCOUNT, SendMessageW};
+
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            let pid = win::pid_of(app.hwnd);
+
+            app.command(id_of(Command::ListSessions));
+            let dlg =
+                support::wait_for("the native Resume Session dialog", support::secs(5), || {
+                    win::find_by_class(pid, "RhoWin32Dialog")
+                })?;
+            assert_eq!(win::text(dlg), "Resume Session");
+            let btns = win::buttons(dlg);
+            assert!(
+                btns.iter().any(|(id, t)| *id == 1 && t == "Resume"),
+                "Resume button: {btns:?}"
+            );
+            assert!(
+                btns.iter().any(|(id, t)| *id == 2 && t == "Cancel"),
+                "Cancel button: {btns:?}"
+            );
+            let Some(list) = win::child_by_id(dlg, 102) else {
+                return support::fail("native LISTBOX child");
+            };
+            assert_eq!(win::class_name(list), "ListBox");
+            // SAFETY: plain LB_GETCOUNT query on a live LISTBOX handle.
+            let count = unsafe { SendMessageW(list, LB_GETCOUNT, None, None) }.0;
+            assert_eq!(count, 2, "fake-rho returns two sessions");
+
+            // Press Resume (IDOK = 1): dialog closes and rho resumes the session.
+            win::press(dlg, 1)?;
+            support::wait_for("dialog to close", support::secs(5), || {
+                win::gone(dlg).then_some(())
+            })?;
+            app.wait_text("resumed session")?;
+
+            // Open again and Cancel (IDCANCEL = 2): dialog closes cleanly.
+            app.command(id_of(Command::ListSessions));
+            let dlg2 = support::wait_for("the dialog to reopen", support::secs(5), || {
+                win::find_by_class(pid, "RhoWin32Dialog")
+            })?;
+            win::press(dlg2, 2)?;
+            support::wait_for("dialog to close on Cancel", support::secs(5), || {
+                win::gone(dlg2).then_some(())
+            })?;
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn escape_aborts_a_running_turn() {
+    support::run(
+        "abort: while a turn is running, Escape sends abort and returns the composer to idle",
+        || {
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            app.type_text("please approve deleting it");
+            app.key(0x0D);
+            app.wait_text("Steer the agent")?;
+            app.key(0x1B);
+            app.sync();
+            app.wait_text("@composer Type a message")?;
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn a_long_response_collapses_and_expands_on_click() {
+    support::run(
+        "expand: clicking [Collapse] collapses a long response; clicking [Expand] restores it",
+        || {
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            app.type_text("give me a long reply");
+            app.key(0x0D);
+            app.wait_text("[Collapse]")?;
+            let cr = app.client_rect();
+            let client_h = cr.bottom - cr.top;
+            let (x, y, w, h) = support::wait_for(
+                "the Collapse button to scroll into view",
+                support::secs(5),
+                || {
+                    app.transcript_button_rect(0)
+                        .filter(|&(_, y, _, h)| y >= 0 && y + h <= client_h)
+                },
+            )?;
+            app.click(x + w / 2, y + h / 2);
+            app.sync();
+            app.wait_text("[Expand]")?;
+            assert!(
+                app.visible_text().contains("more chars"),
+                "collapsed response shows the truncation note"
+            );
+            let (x, y, w, h) = support::wait_for(
+                "the Expand button to scroll into view",
+                support::secs(5),
+                || {
+                    app.transcript_button_rect(0)
+                        .filter(|&(_, y, _, h)| y >= 0 && y + h <= client_h)
+                },
+            )?;
+            app.click(x + w / 2, y + h / 2);
+            app.sync();
+            app.wait_text("[Collapse]")?;
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn a_redirect_button_submits_the_typed_redirect_draft() {
+    support::run(
+        "redirect: clicking [Redirect] submits the typed redirect instructions and refocuses composer",
+        || {
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            app.type_text("please approve deleting it");
+            app.key(0x0D);
+            app.wait_text("[Redirect]")?;
+            let Some((x, y, w, h)) = app.transcript_input_rect(0) else {
+                panic!("the redirect input has a rect");
+            };
+            app.click(x + w / 2, y + h / 2);
+            app.sync();
+            app.type_text("only the target dir");
+            app.sync();
+            app.wait_text("> only the target dir")?;
+            // Buttons 0, 1, 2 are Approve, Deny, Redirect.
+            let Some((bx, by, bw, bh)) = app.transcript_button_rect(2) else {
+                panic!("the Redirect button has a rect");
+            };
+            app.click(bx + bw / 2, by + bh / 2);
+            app.sync();
+            app.wait_text("↪ redirected: only the target dir")?;
+            app.wait_text("Removed the build directory.")?;
+            app.wait_text("@composer Type a message")?;
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
 fn a_redirect_box_takes_typed_text_and_enter_sends_it_to_rho() {
     support::run(
         "redirect: a click on the approval's input focuses it, typing lands there, Enter sends it",
@@ -84,6 +326,16 @@ fn a_redirect_box_takes_typed_text_and_enter_sends_it_to_rho() {
             app.type_text("only the target dir");
             app.sync();
             app.wait_text("> only the target dir")?;
+            let before = win::capture(app.hwnd)?;
+            support::wait_for("redirect caret to blink", support::secs(5), || {
+                let after = win::capture(app.hwnd).ok()?;
+                (x + 2..x + w - 2).find(|&col| {
+                    (y + 2..y + h - 2)
+                        .filter(|&row| before.rgb(col, row) != after.rgb(col, row))
+                        .count()
+                        >= 6
+                })
+            })?;
             app.key(0x0D);
             app.sync();
             app.wait_text("↪ redirected: only the target dir")?;
@@ -175,71 +427,74 @@ fn a_click_in_the_composer_focuses_it_and_a_click_on_the_body_blurs_it() {
 #[ignore = "launches the window; the gate runs it with --ignored"]
 fn the_data_panels_open_from_the_menu_and_show_what_rho_replied() {
     support::run(
-        "panels: each roster panel opens from its menu command and shows the reply, parsed",
+        "dialogs: Tools, Stats, Context, and Help each open a native Win32 dialog with rho's reply",
         || {
             use rho_win32::app::Command;
-            let mut app = App::launch_fake(&[])?;
+            let app = App::launch_fake(&[])?;
             app.wait_title("Connected")?;
-            let panel = |app: &mut App,
-                         command: Command,
-                         title: &str,
-                         must_show: &[&str]|
-             -> support::Result<()> {
-                app.command(id_of(command));
-                app.wait_text(&format!("@modal\n{title}\n"))?;
-                let shown = app.visible_text();
-                for needle in must_show {
-                    assert!(
-                        shown.contains(needle),
-                        "{title} shows {needle:?}: {shown:?}"
-                    );
-                }
-                app.key(0x1B);
-                // The composer is back (a panel blurs it), and no panel.
-                app.wait_text("@composer")?;
-                assert!(
-                    !app.visible_text().contains("@modal"),
-                    "{title} closed by Escape"
-                );
-                Ok(())
-            };
-            panel(
-                &mut app,
-                Command::Providers,
-                "Providers",
-                &["mock ✓ [active, external]", "offline ✗"],
-            )?;
-            panel(
-                &mut app,
-                Command::ListSessions,
-                // rho-egui's title for the session list.
-                "Resume session",
-                // Each row is a button: it resumes that session.
-                &["C:/sessions/s1.jsonl]", "C:/sessions/s2.jsonl]"],
-            )?;
-            panel(
-                &mut app,
+            let pid = win::pid_of(app.hwnd);
+
+            let check_text_dialog =
+                |command: Command, title: &str, must_show: &[&str]| -> support::Result<()> {
+                    app.command(id_of(command));
+                    let dlg = support::wait_for(title, support::secs(5), || {
+                        win::find_by_class(pid, "RhoWin32TextDialog")
+                    })?;
+                    assert_eq!(win::text(dlg), title);
+                    let body = win::child_text(dlg, 103).unwrap_or_default();
+                    for needle in must_show {
+                        assert!(
+                            body.contains(needle),
+                            "{title} body missing {needle:?}: {body:?}"
+                        );
+                    }
+                    win::press(dlg, 2)?;
+                    support::wait_for("dialog to close", support::secs(5), || {
+                        win::gone(dlg).then_some(())
+                    })?;
+                    Ok(())
+                };
+
+            check_text_dialog(
                 Command::Tools,
                 "Tools (1)",
                 &["read_file    risk: read", "Read a file", "\"path\""],
             )?;
-            // rho-egui pluralises: one branch reads "1 branch."
-            panel(
-                &mut app,
-                Command::Branches,
-                "Branches",
-                &["1 branch.", "[Rename]", "[Fork]"],
-            )?;
-            panel(&mut app, Command::Stats, "Session stats", &["$0.0123"])?;
-            panel(
-                &mut app,
-                Command::Context,
-                "Context management",
-                &["[Compact]", "[Clear]", "[New Session]"],
+            check_text_dialog(Command::Stats, "Session Stats", &["$0.0123"])?;
+            check_text_dialog(Command::Context, "Context Management", &["$0.0123"])?;
+            check_text_dialog(
+                Command::Help,
+                "Help — rho",
+                &[
+                    "Type a message and press Enter",
+                    "Escape closes any open panel",
+                ],
             )?;
             Ok(())
         },
     );
+}
+
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn about_rho_shows_the_build_version_and_closes_with_ok() {
+    support::run("Help: About rho shows the build version", || {
+        let app = App::launch_fake(&[])?;
+        app.wait_title("Connected")?;
+        let pid = win::pid_of(app.hwnd);
+        app.command(id_of(rho_win32::app::Command::About));
+        let dlg = support::wait_for("About rho", support::secs(5), || {
+            win::dialogs(pid).into_iter().find(|&h| {
+                win::text(h) == "About rho"
+                    && win::dialog_text(h).contains(env!("CARGO_PKG_VERSION"))
+            })
+        })?;
+        win::press_only_button(dlg)?;
+        support::wait_for("About to close", support::secs(5), || {
+            win::gone(dlg).then_some(())
+        })?;
+        Ok(())
+    });
 }
 
 #[test]
@@ -377,6 +632,27 @@ fn the_scroll_is_reported_from_geometry_and_the_wheel_does_not_disturb_a_short_t
 
 #[test]
 #[ignore]
+fn composer_grows_for_wrapped_text_and_shrinks_after_send() {
+    support::run("composer: wrapped draft grows above the status bar", || {
+        let app = App::launch_fake(&[])?;
+        app.wait_title("Connected")?;
+        app.wait_text("@composer Type a message")?;
+        let (_, y, _, h) = support::wait_for("composer", support::secs(5), || app.composer_rect())?;
+        app.type_text(&"wrapped text ".repeat(100));
+        support::wait_for("expanded composer", support::secs(5), || {
+            let (_, top, _, height) = app.composer_rect()?;
+            (top < y && height > h && (top + height - y - h).abs() <= 1).then_some(())
+        })?;
+        app.key(0x0D);
+        support::wait_for("compact composer", support::secs(5), || {
+            (app.composer_rect()?.3 == h).then_some(())
+        })?;
+        Ok(())
+    });
+}
+
+#[test]
+#[ignore]
 fn typed_text_reaches_the_composer_and_enter_sends_it() {
     support::run(
         "composer: WM_CHAR lands in the box, Backspace edits, Enter sends it",
@@ -457,279 +733,81 @@ fn a_prompt_streams_a_whole_turn_into_the_transcript() {
     );
 }
 
-/// The modals, as the floor draws them: View > Help opens a panel over
-/// the transcript, the panel's text is the app's own (`visible_text`
-/// carries it), and Escape closes it. And - the part only pixels can
-/// say - the panel is DRAWN: with it open, the centre of the client area
-/// is the card (the paper again), and the body beside it is the scrim,
-/// which is darker than the paper. On a desktop that cannot be captured
-/// the pixel half says so and the scenario rests on its state checks.
 #[test]
 #[ignore = "launches the window; the gate runs it with --ignored"]
-fn help_opens_a_panel_over_the_transcript_and_escape_closes_it() {
-    support::run("modals: Help opens a drawn panel; Escape closes it", || {
-        let mut app = App::launch_fake(&[])?;
-        app.wait_title("Connected")?;
-        let help_id = match rho_win32::app::menu_items()
-            .position(|i| matches!(i.command, rho_win32::app::Command::Help))
-        {
-            Some(i) => i as u32 + 1,
-            None => return support::fail("Help is on the bar"),
-        };
-        assert!(rho_win32::app::command(help_id as u16).is_some());
-        // Is the desktop capturable at all? Decided BEFORE the panel
-        // opens, on the bare paper - so that a non-paper centre with
-        // the panel open can only mean the card is not drawn. (A
-        // sabotage that drew no card passed the first version of
-        // this scenario as "SKIPPED": it could not tell a locked
-        // desktop from a missing panel.)
-        win::top(app.hwnd);
-        let bare = win::capture(app.hwnd)
-            .ok()
-            .filter(|b| rho_win32::app::layout::known_papers().contains(&b.rgb(b.w / 2, b.h / 2)));
-        win::untop(app.hwnd);
-        app.command(help_id);
-        app.wait_text("@modal")?;
-        let shown = app.visible_text();
-        assert!(
-            shown.contains("Escape closes any open panel"),
-            "the help text is in the panel: {shown:?}"
-        );
-        if bare.is_some() {
-            // The card is drawn over the body: its centre is paper,
-            // and the body just left of it is scrim.
-            win::top(app.hwnd);
-            let bmp = win::capture(app.hwnd)?;
-            win::untop(app.hwnd);
-            let centre = bmp.rgb(bmp.w / 2, bmp.h / 2);
-            assert!(
-                rho_win32::app::layout::known_papers().contains(&centre),
-                "the panel's centre is the paper, so the card is drawn; got {centre:?}"
-            );
-            let scrim = bmp.rgb(8, bmp.h / 2);
-            let s = rho_win32::app::scrim(rho_win32::app::Rgba(centre.0, centre.1, centre.2, 255));
-            assert_eq!(
-                scrim,
-                (s.0, s.1, s.2),
-                "the body beside the card is the scrim"
-            );
-        } else {
-            eprintln!("  modals: the bare paper is not capturable; pixel check SKIPPED");
-        }
-        app.key(0x1B);
-        app.wait_text("@composer")?;
-        let shown = app.visible_text();
-        assert!(!shown.contains("@modal"), "Escape closed it: {shown:?}");
-        app.close()?;
-        Ok(())
-    });
-}
-
-/// The mouse, on the panel: View > Help opens it, a click on the Close
-/// button's drawn rect closes it, and a click on the panel's text does
-/// nothing. The rect is the renderer's own - asked for through the
-/// harness's query, in pixels - so the click lands where the button was
-/// DRAWN, not where a test guesses.
-#[test]
-#[ignore = "launches the window; the gate runs it with --ignored"]
-fn a_click_on_the_panels_close_button_closes_it_and_a_click_on_its_text_does_not() {
+fn context_dialog_action_button_sends_compact_to_rho() {
     support::run(
-        "modals: a click on Close closes the panel; a click on its text does not",
+        "context: View > Context opens a native Win32 dialog; Compact sends compact to rho",
         || {
-            let mut app = App::launch_fake(&[])?;
+            use rho_win32::app::{BTN_CONTEXT_COMPACT, Command};
+            let app = App::launch_fake(&[])?;
             app.wait_title("Connected")?;
-            let help_id = match rho_win32::app::menu_items()
-                .position(|i| matches!(i.command, rho_win32::app::Command::Help))
-            {
-                Some(i) => i as u32 + 1,
-                None => return support::fail("Help is on the bar"),
-            };
-            app.command(help_id);
-            app.wait_text("@modal")?;
-            // The Close button is the modal's LAST row (every panel ends
-            // with it); its rect, from the renderer, in pixels. The rows
-            // are the lines AFTER "@modal" and before the status - here
-            // the help's, each one line, plus Close.
-            let shown = app.visible_text();
+            let pid = win::pid_of(app.hwnd);
+
+            app.command(id_of(Command::Context));
+            let dlg = support::wait_for(
+                "the native Context Management dialog",
+                support::secs(5),
+                || win::find_by_class(pid, "RhoWin32TextDialog"),
+            )?;
+            assert_eq!(win::text(dlg), "Context Management");
+            let btns = win::buttons(dlg);
             assert!(
-                shown.contains(
-                    "
-[Close]
-"
-                ),
-                "the panel ends with a Close button: {shown:?}"
+                btns.iter().any(|(_, t)| t == "Compact")
+                    && btns.iter().any(|(_, t)| t == "Clear")
+                    && btns.iter().any(|(_, t)| t == "New Session")
+                    && btns.iter().any(|(_, t)| t == "Close"),
+                "expected Compact/Clear/New Session/Close: {btns:?}"
             );
-            let modal_rows = app.modal_row_count();
-            assert!(modal_rows >= 2, "rows: {modal_rows}");
-            let close_rect = match app.modal_row_rect(modal_rows - 1) {
-                Some(r) => r,
-                None => return support::fail("a Close row rect"),
-            };
-            // A click on the panel's TEXT (its title line, row 0) first:
-            // the panel stays.
-            let title_rect = match app.modal_row_rect(0) {
-                Some(r) => r,
-                None => return support::fail("a title row rect"),
-            };
-            app.click(title_rect.0 + 4, title_rect.1 + 4);
-            app.sync();
-            assert!(
-                app.visible_text().contains("@modal"),
-                "a click on the text leaves the panel open"
-            );
-            // Now Close, by its own rect.
-            let (x, y, w, h) = close_rect;
-            app.click(x + w / 2, y + h / 2);
-            app.sync();
-            app.wait_text("@composer")?;
-            let shown = app.visible_text();
-            assert!(!shown.contains("@modal"), "Close closed it: {shown:?}");
-            app.close()?;
+            win::press(dlg, u32::from(BTN_CONTEXT_COMPACT))?;
+            support::wait_for("dialog to close", support::secs(5), || {
+                win::gone(dlg).then_some(())
+            })?;
+            app.wait_text("✓ compacted")?;
             Ok(())
         },
     );
 }
 
-/// The keyboard in a panel, as egui's defaults: Tab takes the first
-/// button, Tab again moves on, the selected row is MARKED (a pixel in
-/// the theme's marker colour, at the row's left edge - and the next row
-/// has no bar), and Enter presses it. Then typing into the model
-/// picker's filter lands there - in the filter, not the composer - and
-/// Backspace edits it. The pixel half needs a readable paper; without
-/// one it says so and the scenario rests on its state checks.
 #[test]
 #[ignore = "launches the window; the gate runs it with --ignored"]
-fn tab_marks_the_rows_enter_presses_one_and_typing_lands_in_the_filter() {
+fn branches_dialog_shows_branches_and_fork_sends_fork_to_rho() {
     support::run(
-        "modals: Tab marks rows, Enter presses, typing lands in the panel's input",
+        "branches: Agent > Branches opens a native Win32 dialog; Fork sends fork to rho",
         || {
-            let mut app = App::launch_fake(&[])?;
+            use rho_win32::app::Command;
+            use windows::Win32::UI::WindowsAndMessaging::{LB_GETCOUNT, SendMessageW};
+
+            let app = App::launch_fake(&[])?;
             app.wait_title("Connected")?;
-            let id_of = |want: rho_win32::app::Command| match rho_win32::app::menu_items()
-                .position(|i| i.command == want)
-            {
-                Some(i) => i as u32 + 1,
-                None => panic!("{want:?} is on the bar"),
+            let pid = win::pid_of(app.hwnd);
+
+            app.command(id_of(Command::Branches));
+            let dlg = support::wait_for("the native Branches dialog", support::secs(5), || {
+                win::find_by_class(pid, "RhoWin32BranchesDialog")
+            })?;
+            assert_eq!(win::text(dlg), "Branches");
+            let btns = win::buttons(dlg);
+            assert!(
+                btns.iter().any(|(_, t)| t == "Switch")
+                    && btns.iter().any(|(_, t)| t == "Fork")
+                    && btns.iter().any(|(_, t)| t == "Rename")
+                    && btns.iter().any(|(_, t)| t == "Close"),
+                "expected Switch/Fork/Rename/Close: {btns:?}"
+            );
+            let Some(list) = win::child_by_id(dlg, 102) else {
+                return support::fail("native LISTBOX child");
             };
-            // View > Context: text, then four buttons - Compact, Clear,
-            // New Session, Close - and no input.
-            app.command(id_of(rho_win32::app::Command::Context));
-            app.wait_text("@modal")?;
-            let n = app.modal_row_count();
-            assert!(n >= 4, "context rows: {n}");
-            // The theme, read from the bare paper BEFORE the panel's
-            // mark is looked for - or not capturable, and the pixel half
-            // is skipped (the paper check that decided it is the same
-            // one the other scenarios trust).
-            let theme = app.palette()?;
-            // The first button's row: the text rows come first, and the
-            // app's own account says how many.
-            let text_rows = app
-                .visible_text()
-                .lines()
-                .skip_while(|l| !l.starts_with("@modal"))
-                .skip(1)
-                .take_while(|l| !l.starts_with('['))
-                .count();
-            // Tab: the first button (Compact) is selected.
-            app.key(0x09);
-            app.sync();
-            let shown = app.visible_text();
-            assert!(shown.contains("@modal"), "still open: {shown:?}");
-            if let Some(theme) = theme {
-                // Compact is the first button; Clear the next, on the same
-                // line (the trailing buttons share one), to its right.
-                let Some((x, y, _, h)) = app.modal_row_rect(text_rows) else {
-                    panic!("Compact's rect, row {text_rows}");
-                };
-                let Some((x2, _, _, _)) = app.modal_row_rect(text_rows + 1) else {
-                    panic!("Clear's rect, row {}", text_rows + 1);
-                };
-                assert!(x2 > x, "Clear is to the right of Compact: {x2} vs {x}");
-                win::top(app.hwnd);
-                let bmp = win::capture(app.hwnd)?;
-                win::untop(app.hwnd);
-                // The bar: 6..2 DIPs left of the row, in px.
-                let sx = app.dpi().0 / 96.0;
-                let bar_x = (x as f32 - 4.0 * sx).round() as i32;
-                let at = |y: i32, h: i32| (y as f32 + h as f32 / 2.0).round() as i32;
-                for i in 0..n {
-                    eprintln!("  probe row {i}: {:?}", app.modal_row_rect(i));
-                }
-                eprintln!(
-                    "  probe: bmp {}x{} text_rows={text_rows} dpi={:?}",
-                    bmp.w,
-                    bmp.h,
-                    app.dpi()
-                );
-                let px = bmp.rgb(bar_x, at(y, h));
-                assert_eq!(
-                    px,
-                    win::rgb(theme.marker),
-                    "the selected row's bar is the marker colour at x={bar_x}"
-                );
-                let bar_x2 = (x2 as f32 - 4.0 * sx).round() as i32;
-                let px2 = bmp.rgb(bar_x2, at(y, h));
-                assert_ne!(px2, win::rgb(theme.marker), "an unselected row has no bar");
-            } else {
-                eprintln!("  modals: the paper is not readable; the marker's pixel check SKIPPED");
-            }
-            // Tab three more: Close, which the account names as the
-            // cursor's row; Enter presses it: the panel closes.
-            // Tab three more: Close. Each Tab waits for the cursor to
-            // have MOVED before the next is posted: three keys posted
-            // back-to-back with no read between them lost one, once -
-            // a harness timing artifact (the app's repaint chain from
-            // the first Tab runs between the second's down and up), not
-            // an app behaviour, and this is the honest way to wait.
-            let cursor = |app: &App| {
-                app.visible_text()
-                    .lines()
-                    .find_map(|l| l.strip_prefix("@modal-sel ").map(str::to_owned))
-            };
-            let mut cur = cursor(&app);
-            for _ in 0..3 {
-                let before = cur.clone();
-                app.key(0x09);
-                cur = support::wait_for("the cursor to move", support::secs(5), || {
-                    let c = cursor(&app);
-                    (c != before).then_some(c)
-                })?;
-            }
-            let shown = app.visible_text();
-            let last = app.modal_row_count() - 1;
-            assert!(
-                shown.contains(&format!("@modal-sel {last}")),
-                "the cursor is on the last row, Close: {shown:?}"
-            );
-            app.key(0x0D);
-            app.sync();
-            app.wait_text("@composer")?;
-            let shown = app.visible_text();
-            assert!(
-                !shown.contains("@modal"),
-                "Enter on Close closed it: {shown:?}"
-            );
-            // The model picker: typing lands in the filter.
-            app.command(id_of(rho_win32::app::Command::ChooseModel));
-            app.wait_text("@modal")?;
-            app.type_text("cla");
-            app.sync();
-            let shown = app.visible_text();
-            assert!(
-                shown.contains("@modal\nSelect model\n[cla]\n"),
-                "typed into the filter: {shown:?}"
-            );
-            app.key(0x08);
-            app.sync();
-            let shown = app.visible_text();
-            assert!(shown.contains("[cl]"), "Backspace edited it: {shown:?}");
-            assert!(
-                !shown.contains("@composer cla"),
-                "and never the composer: {shown:?}"
-            );
-            app.key(0x1B);
-            app.close()?;
+            // SAFETY: plain LB_GETCOUNT query on a live LISTBOX handle.
+            let count = unsafe { SendMessageW(list, LB_GETCOUNT, None, None) }.0;
+            assert_eq!(count, 1, "fake-rho returns one active branch");
+
+            // Press Fork (IDC_BRANCH_FORK = 203).
+            win::press(dlg, 203)?;
+            support::wait_for("dialog to close", support::secs(5), || {
+                win::gone(dlg).then_some(())
+            })?;
+            app.wait_text("forked a new branch")?;
             Ok(())
         },
     );

@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- A dedicated Help menu with the quick reference moved from View and a
+  classic About rho dialog showing the build version.
 - The windowing floor, lifted from win32-boilerplate: the WndProc seam with
   its checked `BundlePtr` door, the Direct2D/DirectWrite renderer, the menu
   built from app data, the theme probes (light/dark/High Contrast), the
@@ -13,9 +15,26 @@ All notable changes to this project are documented here. The format follows
 - The rho subprocess (`win/rho.rs`): spawn `RHO_PATH`|`rho` with piped stdio,
   reader threads posting each stdout line to the window as `WM_APP+1`, a
   mutex'd stdin writer, kill-and-reap on `Drop`.
-- The e2e harness (`tests/`), lifted and adapted: `App::launch` sets
-  `RHO_PATH` from `support::rho()`; `visible_text` through `MSG_QUERY_TEXT`
-  asks the window what it is showing.
+- The pure protocol and chat state machine (`app/rpc.rs`, `app/block.rs`,
+  `app/store.rs`, `app/history.rs`, `app/usage.rs`, `app/agent.rs`,
+  `app/layout.rs`): streaming responses and reasoning, tool calls and results,
+  approvals (Approve, Deny, and keyboard Redirect), session history restore,
+  usage/expenditure footer, branch roster, and stick-to-bottom scrolling.
+- The composer: auto-growing multiline input with internal caret-following
+  scroll, blinking caret (following Windows' caret blink rate),
+  Backspace/Ctrl+Backspace, Delete, Left/Right/Home/End caret movement,
+  Shift+Enter newline, Enter to submit or steer while busy, click to
+  focus/blur.
+- Turn abort via `Escape` (when busy with no panel open) and `Agent > Abort`.
+- Transcript expand/collapse toggle (`Action::ExpandToggle`) for long
+  responses and recorded tool calls, plus a clickable `[Redirect]` button
+  beside the approval redirect input.
+- Native Win32 modal dialogs (`win/dialog.rs`) for every menu command:
+  `Resume Session`, `Select Model`, `Providers`, `Tools`, `Branches`
+  (switch, rename, fork), `Context Management` (Compact, Clear, New Session),
+  `Session Stats`, `Help > Quick reference...`, and `Help > About rho...`.
+- `fake-rho` scripted agent workspace member and the e2e harness (`tests/`)
+  running against software-rasterised Direct2D (`RHO_WIN32_SOFTWARE=1`).
 - The `[PAIN]` table in the README: rows 1–55 inherited, #57 and #58 new.
 
 ### Fixed
@@ -23,3 +42,5 @@ All notable changes to this project are documented here. The format follows
   accelerator table is `E_INVALIDARG`. Now a null `HACCEL`.
 - [PAIN] #58: `act` ran inside the bundle borrow at startup, re-entering
   WndProc on a live `&mut`. Effects are decided inside, acted on outside.
+- Pressing Space on a selected modal button no longer also appends a space
+  character to the panel's text input.

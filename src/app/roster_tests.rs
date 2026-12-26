@@ -149,7 +149,7 @@ fn explicit_branch_request_opens_manager() {
     let effects = app.request_roster(true);
     let generation = app.roster_generation;
     assert!(effects.iter().any(|e| matches!(e, Effect::Send(r) if r.kind == (RequestKind::ListBranches { generation, open_manager: true }))));
-    app.handle_response(
+    let e = app.handle_response(
         RequestKind::ListBranches {
             generation,
             open_manager: true,
@@ -159,7 +159,11 @@ fn explicit_branch_request_opens_manager() {
             {"cursorId":"second","name":"Restored","active":true}
         ]}),
     );
-    assert_eq!(app.open_modal, ModalId::Branches);
+    assert!(
+        e.iter()
+            .any(|x| matches!(x, Effect::ShowBranchesDialog(d) if d.branches.len() == 2)),
+        "explicit request opens native Branches dialog: {e:?}"
+    );
     assert_eq!(app.branch_selected.as_deref(), Some("second"));
     assert_eq!(app.branch_name_input, "Restored");
 }

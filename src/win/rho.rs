@@ -38,10 +38,8 @@ pub(super) fn program() -> String {
 /// A live rho child with its stdin writable and its stdout being read.
 pub(super) struct Rho {
     child: Child,
-    /// Shared with nothing today, but the writer must be reachable from
-    /// the UI thread alone; the mutex is here so a future worker path
-    /// cannot interleave two JSON lines.
-    #[allow(dead_code, reason = "written by send(), which lands with Effect::Send")]
+    /// Written from the UI thread by `write()`; the mutex keeps each
+    /// JSON line atomic if a worker path ever shares it.
     stdin: Arc<Mutex<ChildStdin>>,
 }
 

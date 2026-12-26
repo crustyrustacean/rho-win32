@@ -23,6 +23,7 @@
 mod airlock;
 mod bridge;
 mod d2d;
+mod dialog;
 mod icon;
 mod instance;
 mod menu;
@@ -38,9 +39,9 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DispatchMessageW,
-    GetMessageW, IDC_ARROW, LoadCursorW, MSG, RegisterClassExW, SW_SHOW, ShowWindow,
-    TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASS_STYLES,
-    WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    GetCaretBlinkTime, GetMessageW, IDC_ARROW, LoadCursorW, MSG, RegisterClassExW, SW_SHOW,
+    SetTimer, ShowWindow, TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WNDCLASS_STYLES, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
@@ -247,6 +248,10 @@ pub fn run(width: i32, height: i32, state: AppState) -> Result<()> {
             .unwrap_or(Ok(()))?;
         // Returns the previous show state, which is not needed.
         let _ = ShowWindow(hwnd, SW_SHOW);
+        // Start the composer's caret blink timer using the user's Windows
+        // caret blink rate (clamped so 0/INFINITE still blinks sensibly).
+        let blink_ms = GetCaretBlinkTime().clamp(250, 1000);
+        let _ = SetTimer(Some(hwnd), airlock::TIMER_CARET, blink_ms, None);
 
         // Spawn rho now that there is a window to report a failure to, and
         // for the reader threads to post to. The bundle was parked by

@@ -79,6 +79,7 @@ pub enum Action {
     /// Approve, deny or redirect the approval at this index.
     Approve(usize),
     Deny(usize),
+    FocusRedirect(usize),
     Redirect(usize),
     /// The model picker's filter, as typed.
     ModelFilter,
@@ -263,8 +264,12 @@ fn approval_rows(
             });
             rows.push(Row::Input {
                 draft: redirect_draft.unwrap_or("").to_owned(),
-                action: Action::Redirect(index),
+                action: Action::FocusRedirect(index),
                 hint: "redirect with instructions…".into(),
+            });
+            rows.push(Row::Button {
+                label: "Redirect".into(),
+                action: Action::Redirect(index),
             });
         }
         ApprovalResolution::Approved => rows.push(Row::Text("✓ approved".into(), Style::Note)),
@@ -610,6 +615,26 @@ fn model_rows(s: &super::AppState, rows: &mut Vec<Row>) {
     }
 }
 
+/// Format one session entry as a tabular row for the native Resume
+/// Session picker (and the legacy modal layout tests).
+pub fn format_session_row(e: &super::agent::SessionEntry, now: u64) -> String {
+    format!(
+        "{:<13}{:<14}{:<8}{}",
+        super::usage::relative_time(e.mtime_secs, now),
+        format!("{} entries", e.entry_count),
+        super::usage::format_size_kb(e.size_kb),
+        e.path
+    )
+}
+
+/// Current unix timestamp in seconds, for relative session ages.
+pub(crate) fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 fn session_rows(s: &super::AppState, now: u64, rows: &mut Vec<Row>) {
     rows.push(Row::Text("Resume session".into(), Style::Response));
     rows.push(Row::Text(
@@ -617,15 +642,8 @@ fn session_rows(s: &super::AppState, now: u64, rows: &mut Vec<Row>) {
         Style::Note,
     ));
     for e in &s.sessions {
-        let label = format!(
-            "{:<13}{:<14}{:<8}{}",
-            super::usage::relative_time(e.mtime_secs, now),
-            format!("{} entries", e.entry_count),
-            super::usage::format_size_kb(e.size_kb),
-            e.path
-        );
         rows.push(Row::Button {
-            label,
+            label: format_session_row(e, now),
             action: Action::ResumeSession(e.path.clone()),
         });
     }
@@ -803,6 +821,107 @@ impl Scroll {
     }
 }
 
+/// Build the native Win32 text dialog for `Agent > Tools...`.
+pub fn tools_dialog(tools: &[super::agent::ToolEntry]) -> super::TextDialog {
+    let mut lines = Vec::new();
+    if tools.is_empty() {
+        lines.push("No tools registered.".to_owned());
+    } else {
+        for (i, tool) in tools.iter().enumerate() {
+            if i > 0 {
+                lines.push(String::new());
+            }
+            let mut head = tool.name.clone();
+            if !tool.risk.is_empty() {
+                head.push_str(&format!("    risk: {}", tool.risk));
+            }
+            lines.push(head);
+            if !tool.description.is_empty() {
+                lines.push(tool.description.clone());
+            }
+            if !tool.parameters.is_empty() {
+                lines.push(tool.parameters.clone());
+            }
+        }
+    }
+    super::TextDialog {
+        title: format!("Tools ({})", tools.len()),
+        body: lines.join("\n"),
+        monospace: true,
+        buttons: Vec::new(),
+    }
+}
+
+/// Build the native Win32 text dialog for `View > Stats...`.
+pub fn stats_dialog(body: &[super::usage::StatSection]) -> super::TextDialog {
+    super::TextDialog {
+        title: "Session Stats".into(),
+        body: format_stats_body(body),
+        monospace: true,
+        buttons: Vec::new(),
+    }
+}
+
+/// Build the native Win32 text dialog for `View > Context...`.
+pub fn context_dialog(body: &[super::usage::StatSection]) -> super::TextDialog {
+    super::TextDialog {
+        title: "Context Management".into(),
+        body: format_stats_body(body),
+        monospace: true,
+        buttons: vec![
+            super::DialogButton {
+                id: super::BTN_CONTEXT_COMPACT,
+                label: "Compact".into(),
+            },
+            super::DialogButton {
+                id: super::BTN_CONTEXT_CLEAR,
+                label: "Clear".into(),
+            },
+            super::DialogButton {
+                id: super::BTN_CONTEXT_NEW_SESSION,
+                label: "New Session".into(),
+            },
+        ],
+    }
+}
+
+/// Build the native Win32 text dialog for `Help > Quick reference`.
+pub fn help_dialog() -> super::TextDialog {
+    let mut rows = Vec::new();
+    help_rows(&mut rows);
+    let body = rows
+        .into_iter()
+        .filter_map(|r| match r {
+            Row::Text(t, _) => Some(t),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    super::TextDialog {
+        title: "Help — rho".into(),
+        body,
+        monospace: false,
+        buttons: Vec::new(),
+    }
+}
+
+fn format_stats_body(body: &[super::usage::StatSection]) -> String {
+    if body.is_empty() {
+        return "Loading session statistics…".into();
+    }
+    let mut lines = Vec::new();
+    for (i, section) in body.iter().enumerate() {
+        if i > 0 {
+            lines.push(String::new());
+        }
+        lines.push(section.title.clone());
+        for r in &section.rows {
+            lines.push(format!("  {:<24} {}", r.label, r.value));
+        }
+    }
+    lines.join("\n")
+}
+
 /// rho-egui's quick reference, with its menu-bar wording for the
 /// buttons it draws as buttons, and the keys as they are bound here.
 /// What this app does not have yet (text-size zoom) is not promised.
@@ -813,25 +932,15 @@ fn help_rows(rows: &mut Vec<Row>) {
 Menu bar:
   Session — list and resume previous sessions
   Model — pick a model; see configured providers and their status
-  Agent — inspect registered tool schemas; fork, switch, and label session branches
+  Agent — inspect registered tool schemas; fork, switch, and label session branches; abort a running turn
   View — context usage (Compact, Clear, New Session); session stats (usage, tokens, cost); this panel
   File — exit
 
-Input: Enter sends, Shift+Enter inserts a newline. Escape closes any open panel.
+Input: Enter sends, Shift+Enter inserts a newline. Escape closes any open panel. When busy, Escape aborts the running turn.
 
 While the agent is working, your message is sent as a mid-turn
 steering prompt instead of starting a new turn.";
     for line in text.lines() {
         rows.push(Row::Text(line.to_owned(), Style::Response));
     }
-}
-
-/// The clock, in seconds since the epoch. For the sessions' relative
-/// times only; a clock that cannot be read is zero, and every session
-/// reads as ancient rather than wrong.
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }

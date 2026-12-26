@@ -329,6 +329,9 @@ pub struct AppState {
     /// The composer: the draft being typed, and whether the keyboard
     /// is its. Fed by [`handle_char`] and [`handle_key`].
     pub composer: agent::Composer,
+    /// Whether the focused input's blinking caret is currently drawn on screen.
+    /// Toggled by the floor's blink timer; reset to `true` on any edit.
+    pub caret_visible: bool,
     /// rho's last `state/change`, for the working badge ("running",
     /// "steered", "aborting").
     pub working_state: String,
@@ -365,8 +368,14 @@ pub struct AppState {
     /// The model picker's filter, as typed. Cleared when the picker opens.
     pub model_filter: String,
     /// Context was asked for while the figures were still loading: the
-    /// stats reply opens the modal instead.
+    /// stats reply opens the native Context dialog instead.
     pub context_modal_requested: bool,
+    /// View > Stats... was asked for: the stats reply opens the native
+    /// Session Stats dialog.
+    pub stats_dialog_requested: bool,
+    /// Model > Choose model... was asked for: the listModels reply opens
+    /// the native Select Model dialog (startup's background listModels does not).
+    pub model_picker_requested: bool,
     /// The transcript's scroll, and the two heights it needs: the laid-out
     /// transcript and the viewport. The floor reports them from its last
     /// layout; the app never measures anything.
@@ -400,6 +409,7 @@ impl Default for AppState {
             models: Vec::new(),
             busy: false,
             composer: agent::Composer::default(),
+            caret_visible: true,
             working_state: String::new(),
             steer_count: 0,
             working_start: None,
@@ -416,6 +426,8 @@ impl Default for AppState {
             modal_sel: None,
             model_filter: String::new(),
             context_modal_requested: false,
+            stats_dialog_requested: false,
+            model_picker_requested: false,
             scroll: layout::Scroll::default(),
             scroll_content_h: 0.0,
             scroll_viewport_h: 0.0,
@@ -427,6 +439,74 @@ impl Default for AppState {
     }
 }
 
+/// What a native Win32 picker dialog is choosing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerKind {
+    ResumeSession,
+    SetModel,
+    /// Read-only inspection list (e.g. Providers): single Close button.
+    Inspect,
+}
+
+/// One row of a native Win32 picker dialog: what the listbox displays
+/// and the opaque value handed back when chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickerItem {
+    pub label: String,
+    pub value: String,
+}
+
+/// Owned data for a native Win32 modal picker dialog ([PAIN] #20/#21:
+/// modal dialogs pump messages, so nothing may be borrowed across them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picker {
+    pub kind: PickerKind,
+    pub title: String,
+    pub prompt: String,
+    /// Label of the accept button (`Resume`, `Select`). `None` for a
+    /// read-only dialog with a single `Close` button.
+    pub ok_label: Option<String>,
+    pub items: Vec<PickerItem>,
+    /// Index into `items` to highlight initially (e.g. the active model).
+    pub selected: Option<usize>,
+}
+
+/// Action button along the bottom of a native Win32 text dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogButton {
+    pub id: u16,
+    pub label: String,
+}
+
+/// Owned data for a native Win32 scrollable read-only text dialog
+/// (Tools, Stats, Context, Help).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextDialog {
+    pub title: String,
+    pub body: String,
+    pub monospace: bool,
+    pub buttons: Vec<DialogButton>,
+}
+
+/// What the user chose in the native Win32 Branches dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchDialogResult {
+    Switch(String),
+    Rename { cursor_id: String, name: String },
+    Fork,
+}
+
+/// Owned data for the native Win32 Branches modal dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchesDialog {
+    pub branches: Vec<agent::BranchEntry>,
+}
+
+/// Action button ids for the Context Management text dialog.
+pub const BTN_CONTEXT_COMPACT: u16 = 301;
+pub const BTN_CONTEXT_CLEAR: u16 = 302;
+pub const BTN_CONTEXT_NEW_SESSION: u16 = 303;
+
 /// What a handler asks the floor to do: an intention, not an action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -435,6 +515,12 @@ pub enum Effect {
     /// Show a notice to the user. Owned data ([PAIN] #21: the box pumps
     /// messages, so nothing may be borrowed across it).
     Report(Notice),
+    /// Show a native Win32 modal picker dialog. Owned data ([PAIN] #20).
+    ShowPicker(Picker),
+    /// Show a native Win32 scrollable text dialog (Tools, Stats, Context, Help).
+    ShowTextDialog(TextDialog),
+    /// Show the native Win32 Branches modal dialog.
+    ShowBranchesDialog(BranchesDialog),
     /// Write a request to rho. The floor owns the id counter and the
     /// `Pending` entry; the app only says what to send.
     Send(rpc::Request),
@@ -773,6 +859,15 @@ pub fn handle_wheel(s: &mut AppState, delta: f32) -> Effects {
     Effects::one(Effect::Repaint)
 }
 
+/// Blink only when the composer or a redirect input owns the keyboard.
+pub fn handle_caret_blink(s: &mut AppState) -> Effects {
+    if s.open_modal != agent::ModalId::None || (!s.composer.focused && s.redirect_focus.is_none()) {
+        return Effects::none();
+    }
+    s.caret_visible = !s.caret_visible;
+    Effects::one(Effect::Repaint)
+}
+
 /// A key press. Nothing in the scaffold reads keys.
 pub fn handle_key(s: &mut AppState, event: KeyEvent) -> Effects {
     use Key::*;
@@ -782,6 +877,7 @@ pub fn handle_key(s: &mut AppState, event: KeyEvent) -> Effects {
     if let Some(i) = s.redirect_focus {
         match event.key {
             Backspace => {
+                s.caret_visible = true;
                 if let Some(d) = s.redirect_texts.get_mut(&i) {
                     d.pop();
                 }
@@ -789,6 +885,7 @@ pub fn handle_key(s: &mut AppState, event: KeyEvent) -> Effects {
             }
             Enter => {
                 if event.modifiers.shift {
+                    s.caret_visible = true;
                     s.redirect_texts.entry(i).or_default().push('\n');
                     return Effects::one(Effect::Repaint);
                 }
@@ -829,9 +926,36 @@ pub fn handle_key(s: &mut AppState, event: KeyEvent) -> Effects {
             } else {
                 s.composer.backspace();
             }
+            s.caret_visible = true;
+            Effects::one(Effect::Repaint)
+        }
+        Delete => {
+            s.composer.delete();
+            s.caret_visible = true;
+            Effects::one(Effect::Repaint)
+        }
+        Left => {
+            s.composer.move_left();
+            s.caret_visible = true;
+            Effects::one(Effect::Repaint)
+        }
+        Right => {
+            s.composer.move_right();
+            s.caret_visible = true;
+            Effects::one(Effect::Repaint)
+        }
+        Home => {
+            s.composer.move_home();
+            s.caret_visible = true;
+            Effects::one(Effect::Repaint)
+        }
+        End => {
+            s.composer.move_end();
+            s.caret_visible = true;
             Effects::one(Effect::Repaint)
         }
         Enter => {
+            s.caret_visible = true;
             if event.modifiers.shift {
                 s.composer.newline();
                 return Effects::one(Effect::Repaint);
@@ -843,6 +967,13 @@ pub fn handle_key(s: &mut AppState, event: KeyEvent) -> Effects {
             match s.composer.submit() {
                 Some(text) => s.submit_message(&text),
                 None => Effects::one(Effect::Repaint),
+            }
+        }
+        Escape => {
+            if s.busy {
+                s.abort()
+            } else {
+                Effects::none()
             }
         }
         _ => Effects::none(),
@@ -931,12 +1062,16 @@ pub enum Command {
     Tools,
     /// Agent > Branches...: requests the roster with the manager flag.
     Branches,
+    /// Agent > Abort: stops a running turn.
+    Abort,
     /// View > Context...: opens, or refreshes and opens on the reply.
     Context,
     /// View > Stats...: refreshes the figures and opens.
     Stats,
-    /// View > Help: opens, sends nothing.
+    /// Help > Quick reference: opens, sends nothing.
     Help,
+    /// Help > About rho: local build information.
+    About,
 }
 
 impl Command {
@@ -948,9 +1083,11 @@ impl Command {
         Command::ListSessions,
         Command::Tools,
         Command::Branches,
+        Command::Abort,
         Command::Context,
         Command::Stats,
         Command::Help,
+        Command::About,
     ];
 }
 
@@ -1024,6 +1161,11 @@ pub const MENUS: &[Menu] = &[
                 shortcut: None,
                 command: Command::Branches,
             },
+            MenuItem {
+                label: "Abort",
+                shortcut: None,
+                command: Command::Abort,
+            },
         ],
     },
     Menu {
@@ -1039,10 +1181,20 @@ pub const MENUS: &[Menu] = &[
                 shortcut: None,
                 command: Command::Stats,
             },
+        ],
+    },
+    Menu {
+        name: "Help",
+        items: &[
             MenuItem {
-                label: "Help",
+                label: "Quick reference...",
                 shortcut: None,
                 command: Command::Help,
+            },
+            MenuItem {
+                label: "About rho...",
+                shortcut: None,
+                command: Command::About,
             },
         ],
     },
@@ -1114,29 +1266,64 @@ pub fn handle_action(s: &mut AppState, action: layout::Action) -> Effects {
         // goes with it.
         Approve(i) => s.resolve_approval(i, true, None),
         Deny(i) => s.resolve_approval(i, false, None),
+        FocusRedirect(i) => {
+            s.caret_visible = true;
+            s.redirect_focus = Some(i);
+            s.composer.blur();
+            Effects::one(Effect::Repaint)
+        }
         Redirect(i) => {
-            // With a draft, this is the Redirect button: send it. With
-            // none, it is the box taking the keyboard (a click on an
-            // empty input focuses it) - the text comes by key, and the
-            // next Redirect submits. Nothing to send yet.
+            // With a draft, this is the Redirect button: send it and hand
+            // the keyboard back to the composer. With none, focus the box
+            // so the user can type their instructions.
             match s.redirect_texts.get(&i).map(String::as_str) {
                 Some(d) if !d.trim().is_empty() => {
+                    s.redirect_focus = None;
+                    s.composer.refocus();
                     let msg = s.redirect_texts.remove(&i).unwrap_or_default();
                     s.resolve_approval(i, false, Some(msg))
                 }
-                _ => {
-                    s.redirect_focus = Some(i);
-                    s.composer.blur();
-                    Effects::one(Effect::Repaint)
-                }
+                _ => handle_action(s, FocusRedirect(i)),
             }
         }
         // A panel's input actions: reached through handle_modal_input,
         // which knows the text; a bare action has none.
         ModelFilter | BranchName => Effects::none(),
-        // A tool call's expand toggle, which the transcript has no
-        // click path for yet (the keyboard's neither).
-        ExpandToggle(_) => Effects::none(),
+        // A response or recorded tool call's expand/collapse toggle.
+        ExpandToggle(i) => {
+            s.transcript.toggle_expand(i);
+            Effects::one(Effect::Repaint)
+        }
+    }
+}
+
+/// The user accepted an item in a native Win32 picker dialog.
+pub fn handle_picker_result(s: &mut AppState, kind: PickerKind, value: String) -> Effects {
+    match kind {
+        PickerKind::ResumeSession => handle_action(s, layout::Action::ResumeSession(value)),
+        PickerKind::SetModel => handle_action(s, layout::Action::SetModel(value)),
+        PickerKind::Inspect => Effects::none(),
+    }
+}
+
+/// The user clicked an action button in a native Win32 text dialog.
+pub fn handle_text_dialog_result(s: &mut AppState, button_id: u16) -> Effects {
+    match button_id {
+        BTN_CONTEXT_COMPACT => handle_action(s, layout::Action::Compact),
+        BTN_CONTEXT_CLEAR => handle_action(s, layout::Action::Clear),
+        BTN_CONTEXT_NEW_SESSION => handle_action(s, layout::Action::NewSession),
+        _ => Effects::none(),
+    }
+}
+
+/// The user chose an action in the native Win32 Branches dialog.
+pub fn handle_branches_dialog_result(s: &mut AppState, result: BranchDialogResult) -> Effects {
+    match result {
+        BranchDialogResult::Switch(id) => s.handle_branch_action(agent::BranchAction::Switch(id)),
+        BranchDialogResult::Rename { cursor_id, name } => {
+            s.handle_branch_action(agent::BranchAction::Name(cursor_id, name.trim().to_owned()))
+        }
+        BranchDialogResult::Fork => s.handle_branch_action(agent::BranchAction::Fork),
     }
 }
 
@@ -1159,36 +1346,48 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
         Command::Exit => Effects::none(),
         Command::ChooseModel => {
             s.model_filter.clear();
-            s.open_panel(agent::ModalId::Models);
-            s.composer.blur();
+            s.model_picker_requested = true;
             Effects::one(s.send(rpc::RequestKind::ListModels))
         }
         Command::Providers => Effects::one(s.send(rpc::RequestKind::ListProviders)),
         Command::ListSessions => Effects::one(s.send(rpc::RequestKind::ListSessions)),
         Command::Tools => Effects::one(s.send(rpc::RequestKind::ListTools)),
         Command::Branches => s.request_roster(true),
+        Command::Abort => {
+            if s.busy {
+                s.abort()
+            } else {
+                Effects::none()
+            }
+        }
         Command::Stats => {
-            let e = s.refresh_stats();
-            s.open_panel(agent::ModalId::Stats);
-            s.composer.blur();
-            e
+            s.stats_dialog_requested = true;
+            s.refresh_stats()
         }
         Command::Context => {
-            // The figures in hand: open. Still loading: the reply opens it.
+            // The figures in hand: open the native dialog. Still loading:
+            // the stats reply opens it.
             if s.usage.status == agent::StatsStatus::Loading {
                 s.context_modal_requested = true;
                 s.refresh_stats()
             } else {
-                s.open_panel(agent::ModalId::Context);
-                s.composer.blur();
-                Effects::one(Effect::Repaint)
+                Effects::one(Effect::ShowTextDialog(layout::context_dialog(
+                    &s.stats_body,
+                )))
             }
         }
-        Command::Help => {
-            s.open_panel(agent::ModalId::Help);
-            s.composer.blur();
-            Effects::one(Effect::Repaint)
-        }
+        Command::Help => Effects::one(Effect::ShowTextDialog(layout::help_dialog())),
+        Command::About => Effects::one(Effect::Report(Notice::info(
+            "About rho",
+            concat!(
+                "rho for Windows\r\nVersion ",
+                env!("CARGO_PKG_VERSION"),
+                "\r\n\r\nAn artificially intelligent programming assistant.\r\n",
+                "Copyright © 2026 Crusty Rustacean\r\n\r\n",
+                "Nostalgia mode: 640 KB\r\nArtificial intelligence: Enabled"
+            )
+            .into(),
+        ))),
     }
 }
 
@@ -1236,6 +1435,9 @@ impl AppState {
         }
         let was = self.composer.focused;
         self.composer.focused = in_composer;
+        if in_composer {
+            self.caret_visible = true;
+        }
         if was == self.composer.focused {
             Effects::none()
         } else {
@@ -1269,17 +1471,31 @@ impl AppState {
         }
         // A redirect box has the keyboard: the text is its draft's.
         if let Some(i) = self.redirect_focus {
+            self.caret_visible = true;
             self.redirect_texts.entry(i).or_default().push_str(text);
             return Effects::one(Effect::Repaint);
         }
         self.composer.insert(text);
+        self.caret_visible = true;
         Effects::one(Effect::Repaint)
     }
 
     /// Typed text with a panel open: into its input, if it has one. A
     /// panel without an input drops the text - it is not the composer's.
+    /// A bare Space while a button has the keyboard cursor was already
+    /// handled as a button press by `handle_modal_key`, so it is not
+    /// also appended to the panel's input.
     fn handle_modal_char(&mut self, text: &str) -> Effects {
-        let action = match layout::modal_rows(self).1.iter().find_map(|r| match r {
+        let rows = layout::modal_rows(self).1;
+        if text == " "
+            && self
+                .modal_sel
+                .and_then(|i| rows.get(i))
+                .is_some_and(|r| matches!(r, layout::Row::Button { .. }))
+        {
+            return Effects::none();
+        }
+        let action = match rows.iter().find_map(|r| match r {
             layout::Row::Input { action, .. } => Some(action.clone()),
             _ => None,
         }) {
@@ -1356,6 +1572,31 @@ Session statistics unavailable
     }
 
     #[test]
+    fn expand_toggle_flips_a_block_and_repaints() {
+        let mut s = AppState::default();
+        let long = "a".repeat(13_000);
+        s.transcript.push(block::ChatBlock::Response {
+            text: long,
+            expanded: true,
+        });
+        assert!(transcript_lines(&s).iter().any(|l| l == "[Collapse]"));
+        let e = handle_action(&mut s, layout::Action::ExpandToggle(0));
+        assert!(e.requests_repaint(), "{e:?}");
+        assert!(
+            transcript_lines(&s).iter().any(|l| l == "[Expand]"),
+            "toggled to collapsed: {:?}",
+            transcript_lines(&s)
+        );
+        let e = handle_action(&mut s, layout::Action::ExpandToggle(0));
+        assert!(e.requests_repaint(), "{e:?}");
+        assert!(
+            transcript_lines(&s).iter().any(|l| l == "[Collapse]"),
+            "toggled back to expanded: {:?}",
+            transcript_lines(&s)
+        );
+    }
+
+    #[test]
     fn visible_text_names_a_pending_approval_with_its_buttons_and_its_draft() {
         let mut s = AppState::default();
         s.handle_event(rpc::RhoEvent::ApprovalRequest {
@@ -1374,6 +1615,7 @@ Session statistics unavailable
                 "[Approve]".to_owned(),
                 "[Deny]".to_owned(),
                 "> use tabs".to_owned(),
+                "[Redirect]".to_owned(),
             ]
         );
     }

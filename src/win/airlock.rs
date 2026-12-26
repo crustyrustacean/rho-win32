@@ -30,15 +30,16 @@
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
+    CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, KillTimer,
     PostQuitMessage, SetWindowLongPtrW, SetWindowTextW, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND,
     WM_DESTROY, WM_DPICHANGED, WM_GETTEXT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NCCREATE,
-    WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
+    WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
 };
 use windows::core::HSTRING;
 
 use super::bridge;
 use super::d2d::D2dRenderer;
+use super::dialog;
 use super::menu::Menu;
 use super::message;
 use super::paint;
@@ -71,6 +72,9 @@ pub(super) struct WindowBundle {
     /// this the answer lived exactly one paint. Cleared by the read.
     pub title_borrowed: bool,
 }
+
+/// Timer id for the composer's blinking caret.
+pub(super) const TIMER_CARET: usize = 1;
 
 /// The harness's "what are you showing?" query (tests/support/win.rs
 /// spells the same number). A test hook, and the only one: it reads.
@@ -326,12 +330,20 @@ unsafe fn dispatch(
             unsafe { on_rho_line(hwnd, lparam) };
             Ok(LRESULT(0))
         }
+        WM_TIMER => {
+            if wparam.0 == TIMER_CARET {
+                decide(hwnd, app::handle_caret_blink);
+            }
+            Ok(LRESULT(0))
+        }
         // Only the app posts WM_QUIT. DefWindowProcW never does.
         WM_CLOSE => {
             close(hwnd)?;
             Ok(LRESULT(0))
         }
         WM_DESTROY => {
+            // SAFETY: plain Win32 call; stops the caret blink timer.
+            let _ = unsafe { KillTimer(Some(hwnd), TIMER_CARET) };
             // SAFETY: plain Win32 call.
             unsafe { PostQuitMessage(0) };
             // SAFETY: plain Win32 call.
@@ -578,8 +590,6 @@ fn on_command(
     let id = (wparam.0 & 0xFFFF) as u16;
     match app::command(id) {
         Some(Command::Exit) => close(hwnd)?,
-        // No other command exists yet; the chat menus land with app/agent.
-        #[allow(unreachable_patterns)]
         Some(command) => decide(hwnd, |s| app::handle_command(s, command)),
         None => {
             // Not ours: an id from some other source.
@@ -621,7 +631,6 @@ fn close(hwnd: HWND) -> windows::core::Result<()> {
 ///
 /// The ONE place a pointer position changes units. Pure: the caller
 /// supplies the DPI, so this is testable with no window.
-#[allow(dead_code, reason = "the chat renderer's pointer arm calls this")]
 fn px_to_dip(x: i32, y: i32, dpi: (f32, f32)) -> app::Point {
     app::Point {
         x: x as f32 * 96.0 / dpi.0,
@@ -720,6 +729,25 @@ fn execute_one(hwnd: HWND, effect: Effect) {
         // The box pumps messages ([PAIN] #21]); it is safe because the
         // effect is owned data and no borrow is live here.
         Effect::Report(notice) => message::show(hwnd, &notice),
+        // Native Win32 modal picker dialog ([PAIN] #20: pumps messages;
+        // owned data, no borrow live here).
+        Effect::ShowPicker(picker) => {
+            if let Some(value) = dialog::pick(hwnd, &picker) {
+                decide(hwnd, |s| app::handle_picker_result(s, picker.kind, value));
+            }
+        }
+        // Native Win32 scrollable text dialog (Tools, Stats, Context, Help).
+        Effect::ShowTextDialog(dialog) => {
+            if let Some(button_id) = dialog::show_text(hwnd, &dialog) {
+                decide(hwnd, |s| app::handle_text_dialog_result(s, button_id));
+            }
+        }
+        // Native Win32 Branches modal dialog.
+        Effect::ShowBranchesDialog(dialog) => {
+            if let Some(result) = dialog::show_branches(hwnd, &dialog) {
+                decide(hwnd, |s| app::handle_branches_dialog_result(s, result));
+            }
+        }
         // Write the line. A child that is gone (or was never started) is
         // a closed connection, reported as one - never a silent drop.
         Effect::Send(request) => {

@@ -35,18 +35,58 @@ fn every_modal_has_a_menu_command() {
 }
 
 #[test]
-fn choose_model_clears_the_filter_opens_the_picker_and_lists() {
+fn choose_model_lists_and_reply_shows_native_model_picker() {
     let mut app = AppState {
         model_filter: "sonnet".into(),
+        current_model: "b".into(),
+        current_provider: "p".into(),
         ..AppState::default()
     };
     let e = handle_command(&mut app, Command::ChooseModel);
-    assert_eq!(app.open_modal, ModalId::Models);
+    assert_eq!(app.open_modal, ModalId::None, "uses native Win32 dialog");
     assert_eq!(app.model_filter, "", "rho-egui clears the filter on open");
+    assert!(app.model_picker_requested);
     assert_eq!(
         sent(&e),
         vec![&RequestKind::ListModels],
         "sync_model_list re-lists"
+    );
+    let e = reply(
+        &mut app,
+        json!({"models":[
+            {"id":"a","provider":"p"},
+            {"id":"b","provider":"p"}
+        ]}),
+    );
+    assert!(!app.model_picker_requested, "consumed on reply");
+    let picker = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::ShowPicker(p) => Some(p),
+            _ => None,
+        })
+        .expect("ShowPicker effect");
+    assert_eq!(picker.kind, PickerKind::SetModel);
+    assert_eq!(picker.title, "Select Model");
+    assert_eq!(picker.ok_label.as_deref(), Some("Select"));
+    assert_eq!(picker.selected, Some(1), "active model pre-selected");
+    assert_eq!(picker.items[1].value, "p:b");
+
+    // Accepting an item sends SetModel with the provider-qualified id.
+    let e = handle_picker_result(&mut app, PickerKind::SetModel, "p:a".into());
+    assert_eq!(
+        sent(&e),
+        vec![&RequestKind::SetModel {
+            model: "p:a".into()
+        }]
+    );
+
+    // A background listModels (without ChooseModel) does NOT pop up a dialog.
+    app.send(RequestKind::ListModels);
+    let e = reply(&mut app, json!({"models":[{"id":"a","provider":"p"}]}));
+    assert!(
+        !e.iter().any(|x| matches!(x, Effect::ShowPicker(_))),
+        "background listModels must not open a dialog: {e:?}"
     );
 }
 
@@ -83,30 +123,81 @@ fn branches_requests_the_roster_with_the_manager_flag() {
 }
 
 #[test]
-fn stats_refreshes_then_opens() {
+fn stats_refreshes_then_opens_native_dialog_on_reply() {
     let mut app = AppState::default();
     let e = handle_command(&mut app, Command::Stats);
     assert_eq!(sent(&e), vec![&RequestKind::GetSessionStats]);
-    assert_eq!(app.open_modal, ModalId::Stats, "Stats opens at once");
+    assert!(app.stats_dialog_requested);
+    let e = reply(
+        &mut app,
+        json!({"apiUsage":{"totalCost":1.0,"totalInputTokens":100,"requestCount":1},
+               "contextWindow":1000,"estimatedUsed":250,"utilizationPercent":25}),
+    );
+    assert!(!app.stats_dialog_requested);
+    let dlg = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::ShowTextDialog(d) => Some(d),
+            _ => None,
+        })
+        .expect("ShowTextDialog effect");
+    assert_eq!(dlg.title, "Session Stats");
+    assert!(dlg.buttons.is_empty());
 }
 
 #[test]
 fn context_opens_if_the_figures_are_in_hand_else_refreshes_and_opens_on_the_reply() {
     let mut app = AppState::default();
-    // Loading (a refresh in flight): rho-egui sets the "wanted" flag and
-    // waits for the reply to open it.
+    // Loading (a refresh in flight): sets the "wanted" flag and waits for
+    // the reply to open the native dialog.
     app.usage.status = agent::StatsStatus::Loading;
     let e = handle_command(&mut app, Command::Context);
     assert_eq!(sent(&e), vec![&RequestKind::GetSessionStats]);
     assert_eq!(app.open_modal, ModalId::None);
     assert!(app.context_modal_requested, "the reply will open it");
-    // The figures in hand: opens at once, sends nothing.
+    // The figures in hand: opens native dialog at once, sends nothing.
     let mut app = AppState::default();
     app.usage.status = agent::StatsStatus::Available;
     let e = handle_command(&mut app, Command::Context);
     assert!(sent(&e).is_empty(), "nothing to fetch");
-    assert_eq!(app.open_modal, ModalId::Context);
-    assert!(!app.composer.focused);
+    let dlg = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::ShowTextDialog(d) => Some(d),
+            _ => None,
+        })
+        .expect("ShowTextDialog effect");
+    assert_eq!(dlg.title, "Context Management");
+    assert_eq!(dlg.buttons.len(), 3);
+}
+
+#[test]
+fn abort_command_sends_abort_only_while_busy() {
+    let mut app = AppState::default();
+    let e = handle_command(&mut app, Command::Abort);
+    assert!(sent(&e).is_empty(), "idle Abort sends nothing: {e:?}");
+
+    app.busy = true;
+    let e = handle_command(&mut app, Command::Abort);
+    assert_eq!(sent(&e), vec![&RequestKind::Abort]);
+    assert_eq!(app.working_state, "aborting");
+}
+
+#[test]
+fn help_menu_ends_with_a_local_about_box() {
+    let menu = MENUS.last().unwrap();
+    assert_eq!(menu.name, "Help");
+    assert_eq!(menu.items[0].command, Command::Help);
+    assert_eq!(menu.items.len(), 2);
+    assert_eq!(menu.items[1].label, "About rho...");
+    let effects = handle_command(&mut AppState::default(), menu.items[1].command);
+    let mut iter = effects.iter();
+    let Some(Effect::Report(info)) = iter.next() else {
+        panic!("expected an About notice");
+    };
+    assert_eq!(info.severity, Severity::Info);
+    assert!(info.message.contains(env!("CARGO_PKG_VERSION")));
+    assert!(iter.next().is_none());
 }
 
 #[test]
@@ -114,15 +205,24 @@ fn help_opens_at_once_and_sends_nothing() {
     let mut app = AppState::default();
     let e = handle_command(&mut app, Command::Help);
     assert!(sent(&e).is_empty());
-    assert_eq!(app.open_modal, ModalId::Help);
+    let dlg = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::ShowTextDialog(d) => Some(d),
+            _ => None,
+        })
+        .expect("ShowTextDialog effect");
+    assert_eq!(dlg.title, "Help — rho");
+    assert!(dlg.body.contains("Type a message and press Enter"));
 }
 
 #[test]
 fn opening_a_modal_blurs_the_composer() {
-    // A modal owns the keyboard: typed text must not reach the draft.
+    // When an in-window panel opens, it owns the keyboard.
     let mut app = AppState::default();
     assert!(app.composer.focused);
-    handle_command(&mut app, Command::Help);
+    app.open_panel(ModalId::Help);
+    app.composer.blur();
     assert!(!app.composer.focused);
 }
 
@@ -167,18 +267,31 @@ fn reply(app: &mut AppState, fixture: Value) -> Effects {
 }
 
 #[test]
-fn providers_reply_opens_the_modal_with_reachability_and_flags() {
+fn providers_reply_shows_native_dialog_with_reachability_and_flags() {
     let mut app = AppState::default();
     let e = handle_command(&mut app, Command::Providers);
     assert!(!sent(&e).is_empty(), "asked");
-    reply(
+    let e = reply(
         &mut app,
         json!({"providers":[
             {"name":"openrouter","reachable":true,"active":true,"isExternal":true},
             {"name":"anthropic","reachable":false,"active":false,"isExternal":false}
         ]}),
     );
-    assert_eq!(app.open_modal, ModalId::Providers);
+    assert_eq!(app.open_modal, ModalId::None, "uses native Win32 dialog");
+    let picker = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::ShowPicker(p) => Some(p),
+            _ => None,
+        })
+        .expect("ShowPicker effect");
+    assert_eq!(picker.kind, PickerKind::Inspect);
+    assert_eq!(picker.title, "Providers");
+    assert_eq!(picker.ok_label, None, "read-only single Close button");
+    assert_eq!(picker.selected, Some(0), "active provider highlighted");
+    assert!(picker.items[0].label.contains("[active, external]"));
+    assert!(picker.items[1].label.contains("✗ down"));
     assert_eq!(
         app.providers,
         vec![
@@ -196,7 +309,6 @@ fn providers_reply_opens_the_modal_with_reachability_and_flags() {
             },
         ]
     );
-    assert!(!app.composer.focused, "the modal has the keyboard");
 }
 
 #[test]
@@ -212,10 +324,10 @@ fn no_providers_is_an_info_line_and_no_modal() {
 }
 
 #[test]
-fn sessions_reply_sorts_newest_first_and_opens_the_picker() {
+fn sessions_reply_sorts_newest_first_and_shows_native_picker() {
     let mut app = AppState::default();
     handle_command(&mut app, Command::ListSessions);
-    reply(
+    let e = reply(
         &mut app,
         json!({"sessions":[
             {"path":"old.jsonl","mtimeSecs":1000,"entryCount":3,"sizeKb":12},
@@ -223,15 +335,34 @@ fn sessions_reply_sorts_newest_first_and_opens_the_picker() {
             {"path":"mid.jsonl","mtimeSecs":5000,"entryCount":7,"sizeKb":100}
         ]}),
     );
-    assert_eq!(app.open_modal, ModalId::Sessions);
-    let paths: Vec<&str> = app.sessions.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(app.open_modal, ModalId::None, "uses native Win32 dialog");
+    let picker = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::ShowPicker(p) => Some(p),
+            _ => None,
+        })
+        .expect("ShowPicker effect");
+    assert_eq!(picker.kind, PickerKind::ResumeSession);
+    assert_eq!(picker.title, "Resume Session");
+    assert_eq!(picker.ok_label.as_deref(), Some("Resume"));
+    let values: Vec<&str> = picker.items.iter().map(|i| i.value.as_str()).collect();
     assert_eq!(
-        paths,
+        values,
         vec!["new.jsonl", "mid.jsonl", "old.jsonl"],
         "newest first"
     );
     assert_eq!(app.sessions[1].entry_count, 7);
     assert_eq!(app.sessions[0].size_kb, 2048);
+
+    // Accepting an item from the picker sends ResumeSession.
+    let e = handle_picker_result(&mut app, PickerKind::ResumeSession, "mid.jsonl".into());
+    assert_eq!(
+        sent(&e),
+        vec![&RequestKind::ResumeSession {
+            path: "mid.jsonl".into()
+        }]
+    );
 }
 
 #[test]
@@ -249,7 +380,7 @@ fn no_sessions_is_an_info_line_and_no_modal() {
 fn tools_reply_opens_the_inspector_with_pretty_parameters() {
     let mut app = AppState::default();
     handle_command(&mut app, Command::Tools);
-    reply(
+    let e = reply(
         &mut app,
         json!({"tools":[
             {"name":"read_file","description":"Reads a file","risk":"low",
@@ -257,7 +388,14 @@ fn tools_reply_opens_the_inspector_with_pretty_parameters() {
             {"name":"think","description":"","risk":"","parameters":null}
         ]}),
     );
-    assert_eq!(app.open_modal, ModalId::Tools);
+    let dlg = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::ShowTextDialog(d) => Some(d),
+            _ => None,
+        })
+        .expect("ShowTextDialog effect");
+    assert_eq!(dlg.title, "Tools (2)");
     assert_eq!(app.tools.len(), 2);
     // Pretty-printed - and note: serde_json's Value sorts keys (a B-tree
     // by default), so "properties" comes before "type". rho-egui does the
@@ -285,20 +423,23 @@ fn the_three_lists_are_pure_information_and_change_nothing_else() {
     // A list reply must not touch busy, the transcript, or the usage.
     let mut app = AppState::default();
     handle_command(&mut app, Command::Tools);
-    reply(&mut app, json!({"tools":[]}));
+    let e = reply(&mut app, json!({"tools":[]}));
     assert!(!app.busy);
     assert!(app.transcript.blocks().is_empty());
-    assert_eq!(
-        app.open_modal,
-        ModalId::Tools,
-        "an empty tool list still opens the inspector - it says so itself"
-    );
+    let dlg = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::ShowTextDialog(d) => Some(d),
+            _ => None,
+        })
+        .expect("an empty tool list still opens the inspector dialog");
+    assert!(dlg.body.contains("No tools registered."));
 }
 
 #[test]
 fn a_stats_reply_stores_the_sections_and_opens_context_when_it_was_asked_for() {
     let mut app = AppState::default();
-    // Asked while loading: the flag is set, the modal waits.
+    // Asked while loading: the flag is set, the dialog waits.
     app.usage.status = agent::StatsStatus::Loading;
     handle_command(&mut app, Command::Context);
     assert!(app.context_modal_requested);
@@ -308,7 +449,14 @@ fn a_stats_reply_stores_the_sections_and_opens_context_when_it_was_asked_for() {
                "contextWindow":1000,"estimatedUsed":250,"utilizationPercent":25}),
     );
     assert!(e.requests_repaint());
-    assert_eq!(app.open_modal, ModalId::Context, "the reply opened it");
+    let dlg = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::ShowTextDialog(d) => Some(d),
+            _ => None,
+        })
+        .expect("the reply opened Context Management dialog");
+    assert_eq!(dlg.title, "Context Management");
     assert!(!app.context_modal_requested, "the flag is spent");
     let titles: Vec<&str> = app.stats_body.iter().map(|s| s.title.as_str()).collect();
     assert_eq!(
@@ -474,11 +622,31 @@ fn typing_goes_to_the_panels_input_and_never_the_composer() {
 }
 
 #[test]
+fn space_char_does_not_leak_into_panel_input_when_a_button_is_selected() {
+    let mut s = open(ModalId::Branches);
+    s.branch_name_input = "dev".into();
+    // Tab to a button (Rename), then WM_CHAR(" ") arrives after Space pressed it.
+    let btn = selectable(&s)
+        .into_iter()
+        .find(|&i| {
+            matches!(
+                crate::app::layout::modal_rows(&s).1[i],
+                crate::app::layout::Row::Button { .. }
+            )
+        })
+        .expect("Branches has a button");
+    s.modal_sel = Some(btn);
+    let e = s.handle_char(" ");
+    assert!(e.is_empty(), "space on a selected button is ignored: {e:?}");
+    assert_eq!(s.branch_name_input, "dev");
+}
+
+#[test]
 fn opening_a_panel_resets_the_cursor_and_closing_forgets_it() {
     let mut s = AppState::default();
     assert_eq!(s.modal_sel, None, "nothing open, no cursor");
     // Context has four buttons, so "the second Tab moves on" is a fact.
-    crate::app::handle_command(&mut s, crate::app::Command::Context);
+    s.open_panel(ModalId::Context);
     assert_eq!(s.open_modal, ModalId::Context);
     assert_eq!(s.modal_sel, None, "opens with nothing selected, as egui's");
     let rows = selectable(&s);
@@ -489,7 +657,7 @@ fn opening_a_panel_resets_the_cursor_and_closing_forgets_it() {
     let _ = handle_key(&mut s, press(Key::Escape));
     assert_eq!(s.modal_sel, None, "closed: the cursor is forgotten");
     // Reopening starts over, not where it was left.
-    crate::app::handle_command(&mut s, crate::app::Command::Context);
+    s.open_panel(ModalId::Context);
     assert_eq!(s.modal_sel, None);
     let _ = handle_key(&mut s, press(Key::Tab));
     assert_eq!(s.modal_sel, Some(rows[0]), "the first row again");

@@ -292,7 +292,11 @@ impl AppState {
                     // A rejected replacement: the current figures stand.
                     Effects::none()
                 }
-                RequestKind::GetSessionStats => self.stats_failed(&error),
+                RequestKind::GetSessionStats => {
+                    self.stats_dialog_requested = false;
+                    self.context_modal_requested = false;
+                    self.stats_failed(&error)
+                }
                 // A stale generation is not an error for the user.
                 RequestKind::GetHistory { generation, .. } => {
                     if generation == self.history_generation {
@@ -305,6 +309,14 @@ impl AppState {
                     if generation != self.roster_generation =>
                 {
                     Effects::none()
+                }
+                RequestKind::ListModels => {
+                    self.model_picker_requested = false;
+                    self.push_block(ChatBlock::Info(format!(
+                        "⚠ {} failed: {error}",
+                        kind.name()
+                    )));
+                    Effects::one(Effect::Repaint)
                 }
                 _ => {
                     self.push_block(ChatBlock::Info(format!(
@@ -489,13 +501,20 @@ impl AppState {
                     util: ju64(Some(&result), "utilizationPercent").min(255) as u8,
                 };
                 self.stats_body = super::usage::stats_sections(&result, self.usage.expenditure);
-                // Context asked for while loading: the reply opens it.
+                // Context or Stats asked for: the reply opens the native Win32 dialog.
+                let mut effects = Effects::one(Effect::Repaint);
                 if self.context_modal_requested {
                     self.context_modal_requested = false;
-                    self.open_panel(ModalId::Context);
-                    self.composer.blur();
+                    effects.push(Effect::ShowTextDialog(super::layout::context_dialog(
+                        &self.stats_body,
+                    )));
+                } else if self.stats_dialog_requested {
+                    self.stats_dialog_requested = false;
+                    effects.push(Effect::ShowTextDialog(super::layout::stats_dialog(
+                        &self.stats_body,
+                    )));
                 }
-                Effects::one(Effect::Repaint)
+                effects
             }
             RequestKind::ResumeSession { .. } => {
                 self.reset_roster();
@@ -543,10 +562,13 @@ impl AppState {
                 }
                 self.branches = Self::branches_from_json(&result);
                 if open_manager {
-                    self.open_panel(ModalId::Branches);
+                    self.select_active_branch(true);
+                    return Effects::one(Effect::ShowBranchesDialog(super::BranchesDialog {
+                        branches: self.branches.clone(),
+                    }));
                 }
                 if self.open_modal == ModalId::Branches {
-                    self.select_active_branch(open_manager);
+                    self.select_active_branch(false);
                 }
                 Effects::one(Effect::Repaint)
             }
@@ -589,6 +611,39 @@ impl AppState {
                     .unwrap_or_default();
                 models.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
                 self.models = models;
+                if self.model_picker_requested {
+                    self.model_picker_requested = false;
+                    if self.models.is_empty() {
+                        self.push_block(ChatBlock::Info("No models available.".into()));
+                        return Effects::one(Effect::Repaint);
+                    }
+                    let mut selected = None;
+                    let items = self
+                        .models
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (id, provider))| {
+                            let current =
+                                *id == self.current_model && *provider == self.current_provider;
+                            if current {
+                                selected = Some(i);
+                            }
+                            let mark = if current { "✓ " } else { "  " };
+                            super::PickerItem {
+                                label: format!("{mark}{provider:<18} {id}"),
+                                value: format!("{provider}:{id}"),
+                            }
+                        })
+                        .collect();
+                    return Effects::one(Effect::ShowPicker(super::Picker {
+                        kind: super::PickerKind::SetModel,
+                        title: "Select Model".into(),
+                        prompt: "  Provider           Model".into(),
+                        ok_label: Some("Select".into()),
+                        items,
+                        selected,
+                    }));
+                }
                 Effects::one(Effect::Repaint)
             }
             RequestKind::SetModel { .. } => {
@@ -620,12 +675,38 @@ impl AppState {
                     .unwrap_or_default();
                 if providers.is_empty() {
                     self.push_block(ChatBlock::Info("No providers configured.".into()));
+                    Effects::one(Effect::Repaint)
                 } else {
+                    let selected = providers.iter().position(|p| p.active);
+                    let items = providers
+                        .iter()
+                        .map(|p| {
+                            let status = if p.reachable { "✓ ok" } else { "✗ down" };
+                            let flags = match (p.active, p.is_external) {
+                                (true, true) => "[active, external]",
+                                (true, false) => "[active]",
+                                (false, true) => "[external]",
+                                (false, false) => "",
+                            };
+                            let mark = if p.active { "✓ " } else { "  " };
+                            super::PickerItem {
+                                label: format!("{mark}{:<18} {:<8} {flags}", p.name, status)
+                                    .trim_end()
+                                    .to_owned(),
+                                value: p.name.clone(),
+                            }
+                        })
+                        .collect();
                     self.providers = providers;
-                    self.open_panel(ModalId::Providers);
-                    self.composer.blur();
+                    Effects::one(Effect::ShowPicker(super::Picker {
+                        kind: super::PickerKind::Inspect,
+                        title: "Providers".into(),
+                        prompt: "  Provider           Status   Flags".into(),
+                        ok_label: None,
+                        items,
+                        selected,
+                    }))
                 }
-                Effects::one(Effect::Repaint)
             }
             RequestKind::ListSessions => {
                 let mut sessions: Vec<SessionEntry> = result
@@ -646,12 +727,26 @@ impl AppState {
                 sessions.sort_by_key(|s| std::cmp::Reverse(s.mtime_secs));
                 if sessions.is_empty() {
                     self.push_block(ChatBlock::Info("No previous sessions.".into()));
+                    Effects::one(Effect::Repaint)
                 } else {
+                    let now = super::layout::now_secs();
+                    let items = sessions
+                        .iter()
+                        .map(|e| super::PickerItem {
+                            label: super::layout::format_session_row(e, now),
+                            value: e.path.clone(),
+                        })
+                        .collect();
                     self.sessions = sessions;
-                    self.open_panel(ModalId::Sessions);
-                    self.composer.blur();
+                    Effects::one(Effect::ShowPicker(super::Picker {
+                        kind: super::PickerKind::ResumeSession,
+                        title: "Resume Session".into(),
+                        prompt: "Modified     Entries      Size   Session".into(),
+                        ok_label: Some("Resume".into()),
+                        items,
+                        selected: Some(0),
+                    }))
                 }
-                Effects::one(Effect::Repaint)
             }
             RequestKind::ListTools => {
                 let tools: Vec<ToolEntry> = result
@@ -674,12 +769,12 @@ impl AppState {
                             .collect()
                     })
                     .unwrap_or_default();
-                // An empty list still opens: the modal says "No tools
+                // An empty list still opens: the dialog says "No tools
                 // registered." itself (rho-egui's behaviour).
                 self.tools = tools;
-                self.open_panel(ModalId::Tools);
-                self.composer.blur();
-                Effects::one(Effect::Repaint)
+                Effects::one(Effect::ShowTextDialog(super::layout::tools_dialog(
+                    &self.tools,
+                )))
             }
             RequestKind::GetHistory { generation, cursor } => {
                 if generation != self.history_generation {
@@ -895,6 +990,55 @@ impl Composer {
             self.caret = c - prev.len_utf8();
             self.text.drain(self.caret..c);
         }
+    }
+
+    /// Delete one char after the caret. No-op at the end.
+    pub fn delete(&mut self) {
+        if !self.focused {
+            return;
+        }
+        let c = self.boundary(self.caret);
+        if let Some(next) = self.text[c..].chars().next() {
+            self.text.drain(c..c + next.len_utf8());
+        }
+    }
+
+    /// Move the caret left by one char. No-op at the start.
+    pub fn move_left(&mut self) {
+        if !self.focused {
+            return;
+        }
+        let c = self.boundary(self.caret);
+        if let Some(prev) = self.text[..c].chars().next_back() {
+            self.caret = c - prev.len_utf8();
+        }
+    }
+
+    /// Move the caret right by one char. No-op at the end.
+    pub fn move_right(&mut self) {
+        if !self.focused {
+            return;
+        }
+        let c = self.boundary(self.caret);
+        if let Some(next) = self.text[c..].chars().next() {
+            self.caret = c + next.len_utf8();
+        }
+    }
+
+    /// Move the caret to the start of the draft.
+    pub fn move_home(&mut self) {
+        if !self.focused {
+            return;
+        }
+        self.caret = 0;
+    }
+
+    /// Move the caret to the end of the draft.
+    pub fn move_end(&mut self) {
+        if !self.focused {
+            return;
+        }
+        self.caret = self.text.len();
     }
 
     /// Ctrl+Backspace: delete the word before the caret, and any

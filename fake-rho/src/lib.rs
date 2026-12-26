@@ -72,23 +72,38 @@ pub fn reply_with(state: &mut Replier, line: &str) -> Option<Vec<String>> {
     let v: Value = serde_json::from_str(line).ok()?;
     let id = v.get("id")?.as_u64()?;
     let method = v.get("method")?.as_str()?.to_owned();
-    let asks_approval = method == "prompt"
-        && v.get("params")
-            .and_then(|p| p.get("message"))
-            .and_then(Value::as_str)
-            .map(|m| m.contains("approve"))
-            .unwrap_or(false);
+    let msg = v
+        .get("params")
+        .and_then(|p| p.get("message"))
+        .and_then(Value::as_str);
+    let asks_approval = method == "prompt" && msg.map(|m| m.contains("approve")).unwrap_or(false);
     if asks_approval {
         let mut out = vec![json!({"jsonrpc":"2.0","id":id,"result":{}}).to_string()];
         out.extend(APPROVAL_ASK.iter().map(|s| (*s).to_owned()));
         state.paused_at_approval = true;
         return Some(out);
     }
+    if method == "prompt" && msg.map(|m| m.contains("long")).unwrap_or(false) {
+        let reply = "word ".repeat(2600);
+        return Some(vec![
+            json!({"jsonrpc":"2.0","id":id,"result":{}}).to_string(),
+            r#"{"jsonrpc":"2.0","method":"agent/start","params":{}}"#.to_owned(),
+            json!({"jsonrpc":"2.0","method":"agent/end","params":{"reply":reply,"durationMs":400}})
+                .to_string(),
+        ]);
+    }
     if method == "approvalResponse" && state.paused_at_approval {
         state.paused_at_approval = false;
         let mut out = vec![json!({"jsonrpc":"2.0","id":id,"result":{}}).to_string()];
         out.extend(APPROVAL_RESUME.iter().map(|s| (*s).to_owned()));
         return Some(out);
+    }
+    if method == "abort" {
+        state.paused_at_approval = false;
+        return Some(vec![
+            json!({"jsonrpc":"2.0","id":id,"result":{}}).to_string(),
+            r#"{"jsonrpc":"2.0","method":"state/change","params":{"state":"idle"}}"#.to_owned(),
+        ]);
     }
     Some(reply_for(id, &method, line))
 }

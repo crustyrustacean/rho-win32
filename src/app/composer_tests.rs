@@ -109,6 +109,99 @@ fn submit_takes_the_text_and_clears_the_box() {
 }
 
 #[test]
+fn caret_blink_flips_only_while_composer_is_focused_and_typing_resets_it() {
+    let mut s = AppState::default();
+    assert!(s.caret_visible);
+    let e = handle_caret_blink(&mut s);
+    assert!(e.requests_repaint());
+    assert!(!s.caret_visible);
+    // Typing makes the caret visible again immediately.
+    s.handle_char("a");
+    assert!(s.caret_visible);
+    // Blurred: blinking is a no-op.
+    s.composer.blur();
+    let e = handle_caret_blink(&mut s);
+    assert!(e.is_empty());
+}
+
+#[test]
+fn redirect_focus_blinks_and_typing_restores_the_caret() {
+    let mut s = AppState::default();
+    handle_caret_blink(&mut s);
+    handle_action(&mut s, layout::Action::FocusRedirect(3));
+    assert!(s.caret_visible);
+    assert!(handle_caret_blink(&mut s).requests_repaint());
+    assert!(!s.caret_visible);
+    s.handle_char("hello");
+    assert!(s.caret_visible);
+}
+
+#[test]
+fn arrow_home_end_and_delete_move_and_edit_at_the_caret() {
+    let mut s = AppState::default();
+    let press = |key| KeyEvent {
+        key,
+        modifiers: Modifiers::NONE,
+        repeat: false,
+    };
+    s.handle_char("café");
+    assert_eq!(s.composer.caret, "café".len());
+
+    // Left moves by one char (2 bytes for 'é').
+    handle_key(&mut s, press(Key::Left));
+    assert_eq!(s.composer.caret, 3);
+    // Home jumps to start; Left at start is a no-op.
+    handle_key(&mut s, press(Key::Home));
+    assert_eq!(s.composer.caret, 0);
+    handle_key(&mut s, press(Key::Left));
+    assert_eq!(s.composer.caret, 0);
+    // Right moves forward one char; Delete removes the char after caret ('a').
+    handle_key(&mut s, press(Key::Right));
+    assert_eq!(s.composer.caret, 1);
+    handle_key(&mut s, press(Key::Delete));
+    assert_eq!(s.composer.text, "cfé");
+    assert_eq!(s.composer.caret, 1);
+    // Typing inserts at the moved caret.
+    s.handle_char("o");
+    assert_eq!(s.composer.text, "cofé");
+    // End jumps to the end; Delete at end is a no-op.
+    handle_key(&mut s, press(Key::End));
+    assert_eq!(s.composer.caret, "cofé".len());
+    handle_key(&mut s, press(Key::Delete));
+    assert_eq!(s.composer.text, "cofé");
+}
+
+#[test]
+fn escape_aborts_when_busy_and_is_a_no_op_when_idle() {
+    let mut s = AppState::default();
+    let e = handle_key(
+        &mut s,
+        KeyEvent {
+            key: Key::Escape,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        },
+    );
+    assert!(e.is_empty(), "idle Escape does nothing: {e:?}");
+
+    s.busy = true;
+    let e = handle_key(
+        &mut s,
+        KeyEvent {
+            key: Key::Escape,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        },
+    );
+    assert_eq!(s.working_state, "aborting");
+    assert!(
+        e.iter()
+            .any(|x| matches!(x, Effect::Send(r) if r.kind == RequestKind::Abort)),
+        "busy Escape sends Abort: {e:?}"
+    );
+}
+
+#[test]
 fn a_blank_draft_never_submits() {
     let mut c = focused_with("   \n  ");
     assert!(c.submit().is_none(), "whitespace-only is not a prompt");

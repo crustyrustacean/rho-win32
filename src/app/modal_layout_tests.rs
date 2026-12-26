@@ -3,9 +3,9 @@
 //! the transcript's own row code.
 
 use super::layout::{Action, Frame, Row, Style};
+use crate::app::AppState;
 use crate::app::agent::{BranchEntry, ModalId, ProviderEntry, SessionEntry, ToolEntry};
 use crate::app::layout::modal_rows;
-use crate::app::{AppState, Command, handle_command};
 use serde_json::json;
 
 /// Everything the panel says, buttons included: text rows, button
@@ -36,8 +36,10 @@ fn joined(rows: &[Row]) -> String {
 
 #[test]
 fn help_is_the_quick_reference_verbatim_with_the_win32_keys() {
-    let mut app = AppState::default();
-    handle_command(&mut app, Command::Help);
+    let app = AppState {
+        open_modal: ModalId::Help,
+        ..AppState::default()
+    };
     let (frame, rows) = modal_rows(&app);
     assert_eq!(frame, Frame::None);
     let t = joined(&rows);
