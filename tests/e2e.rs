@@ -194,3 +194,51 @@ fn typed_text_reaches_the_composer_and_enter_sends_it() {
         },
     );
 }
+
+#[test]
+#[ignore]
+fn a_prompt_streams_a_whole_turn_into_the_transcript() {
+    support::run(
+        "stream: Enter sends the prompt; reasoning, tool call, result and answer land in order",
+        || {
+            let mut app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            app.type_text("what does hi do?");
+            app.key(0x0D);
+            // The user's line, then the turn's parts - in the order rho
+            // sent them, which is the order the transcript shows them.
+            // The fake's turn is instant, so "Steer the agent" may never
+            // be seen: wait for the END, then check the parts and order.
+            app.wait_text("@composer Type a message")?;
+            let shown = app.visible_text();
+            let user = shown
+                .find("what does hi do?")
+                .unwrap_or_else(|| panic!("missing the prompt: {shown:?}"));
+            let reasoning = shown
+                .find("Let me look.")
+                .unwrap_or_else(|| panic!("missing the reasoning: {shown:?}"));
+            let tool = shown
+                .find("read_file")
+                .unwrap_or_else(|| panic!("missing the tool call: {shown:?}"));
+            let result = shown
+                .find("pub fn hi() {}")
+                .unwrap_or_else(|| panic!("missing the tool result: {shown:?}"));
+            assert!(
+                user < reasoning && reasoning < tool && tool < result,
+                "in order: {shown:?}"
+            );
+            // The turn ended: the answer is final text, and the box is a
+            // prompt box again, not a steer box.
+            assert!(
+                shown.contains("The function is empty."),
+                "the answer: {shown:?}"
+            );
+            assert!(
+                !shown.contains("Steer the agent"),
+                "no longer busy: {shown:?}"
+            );
+            app.close()?;
+            Ok(())
+        },
+    );
+}

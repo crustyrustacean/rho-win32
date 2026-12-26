@@ -176,6 +176,15 @@ impl App {
         Self::launch_with(args, &[("RHO_PATH", &rho)])
     }
 
+    /// Launch against `fake-rho`, the scripted agent: a prompt replays a
+    /// deterministic turn (reasoning, a tool call and its result, an
+    /// answer in two deltas, agent/end). No provider needed.
+    pub fn launch_fake(args: &[&std::ffi::OsStr]) -> Result<App> {
+        let fake = super::fake_rho()?;
+        let fake = fake.to_string_lossy().into_owned();
+        Self::launch_with(args, &[("RHO_PATH", &fake)])
+    }
+
     /// Launch with extra environment variables - `RHO_PATH` above all,
     /// which picks the rho (real, or the `fake-rho` replay binary).
     pub fn launch_with(args: &[&std::ffi::OsStr], env: &[(&str, &str)]) -> Result<App> {

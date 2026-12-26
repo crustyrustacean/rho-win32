@@ -46,6 +46,20 @@ pub fn rho() -> Result<std::path::PathBuf> {
     ))
 }
 
+/// The scripted agent, `fake-rho.exe` in the workspace's release dir
+/// (the gate builds it there). For scenarios that need a model's reply,
+/// which the real rho cannot give without a provider.
+pub fn fake_rho() -> Result<std::path::PathBuf> {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/fake-rho.exe");
+    if p.exists() {
+        return Ok(p);
+    }
+    fail(format!(
+        "no fake-rho: the gate builds it; expected {}",
+        p.display()
+    ))
+}
+
 /// How many `rho.exe` processes are running. The close scenarios assert
 /// this is zero after the app exits: the child is killed by Drop, and
 /// rho also exits on stdin EOF - either way, nothing outlives the window.

@@ -390,3 +390,27 @@ fn visible_text_carries_the_composer() {
         "and no longer the placeholder"
     );
 }
+
+#[test]
+fn the_fake_turn_lands_in_visible_text() {
+    let mut app = AppState::default();
+    // fake-rho's TURN, verbatim (it pins these to the parser in its own
+    // test; a dev-dependency on it would be circular).
+    let turn = [
+        r#"{"jsonrpc":"2.0","method":"agent/start","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"reasoning/delta","params":{"delta":"Let me look."}}"#,
+        r#"{"jsonrpc":"2.0","method":"tool/call","params":{"name":"read_file","arguments":"{\"path\":\"src/lib.rs\"}"}}"#,
+        r#"{"jsonrpc":"2.0","method":"tool/result","params":{"name":"read_file","output":"pub fn hi() {}","is_error":false}}"#,
+        r#"{"jsonrpc":"2.0","method":"message/delta","params":{"delta":"The function "}}"#,
+        r#"{"jsonrpc":"2.0","method":"message/delta","params":{"delta":"is empty."}}"#,
+        r#"{"jsonrpc":"2.0","method":"agent/end","params":{"reply":"The function is empty.","durationMs":1200}}"#,
+    ];
+    for line in turn {
+        crate::app::handle_line(&mut app, line);
+    }
+    let shown = crate::app::visible_text(&app);
+    eprintln!("TURN SHOWN:\n{shown}");
+    assert!(shown.contains("Let me look."), "reasoning");
+    assert!(shown.contains("The function is empty."), "answer");
+    assert!(!app.busy, "the turn ended");
+}

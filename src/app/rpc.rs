@@ -122,23 +122,19 @@ impl RequestKind {
     }
 
     /// Whether an answer object will come back, and so whether this
-    /// needs an `id` and a `Pending` entry.
+    /// needs an `id` and a `Pending` entry. Always: rho answers every
+    /// request with a result - `prompt`, `abort` and `approvalResponse`
+    /// included (`success_response(&id, EmptyResult {})` in rho's
+    /// rpc.rs). Kept as a method because the routing asks the question.
     pub fn expects_response(&self) -> bool {
-        !matches!(
-            self,
-            Self::Prompt { .. } | Self::Abort | Self::ApprovalResponse { .. }
-        )
+        true
     }
 
-    /// The exact line the floor writes. Requests carry the `id` the app
-    /// assigned (so the answer can be routed); fires carry none.
+    /// The exact line the floor writes, with the `id` the app assigned,
+    /// so the answer can be routed.
     pub fn line(&self, id: u64) -> String {
         let (method, params) = self.wire();
-        if self.expects_response() {
-            json!({ "jsonrpc": "2.0", "method": method, "params": params, "id": id }).to_string()
-        } else {
-            json!({ "jsonrpc": "2.0", "method": method, "params": params }).to_string()
-        }
+        json!({ "jsonrpc": "2.0", "method": method, "params": params, "id": id }).to_string()
     }
 }
 
@@ -581,51 +577,65 @@ mod tests {
     }
 
     #[test]
-    fn a_fire_carries_no_id() {
-        let line = RequestKind::Prompt {
+    fn a_prompt_round_trips_through_the_parser_to_its_kind() {
+        // The half the e2e needs: the line goes out with an id, the
+        // reply comes back with the same id, and the parser routes it to
+        // Prompt - which is what tells the app the turn was accepted.
+        let mut pending = Pending::new();
+        let kind = RequestKind::Prompt {
             message: "hi".into(),
             steer: false,
-        }
-        .line(999);
-        let v: Value = serde_json::from_str(&line).unwrap();
+        };
+        let line = kind.line(999);
         assert_eq!(
-            v,
-            json!({"jsonrpc":"2.0","method":"prompt","params":{"message":"hi","steer":false}})
+            line,
+            r#"{"id":999,"jsonrpc":"2.0","method":"prompt","params":{"message":"hi","steer":false}}"#
         );
-        assert!(
-            v.get("id").is_none(),
-            "a fire with an id would be routed as a request"
+        pending.insert(999, kind.clone());
+        let reply = r#"{"jsonrpc":"2.0","id":999,"result":{}}"#;
+        assert_eq!(
+            parse_line(reply, &mut pending),
+            Some(RhoEvent::Response {
+                kind,
+                result: json!({}),
+            })
         );
+        assert!(pending.is_empty(), "the reply consumed the pending entry");
     }
 
     #[test]
-    fn fires_are_exactly_prompt_abort_and_approval() {
-        for k in [
+    fn every_request_carries_an_id_even_prompt_abort_and_approval() {
+        // rho answers EVERY request with a result: `success_response(&id,
+        // EmptyResult {})` for abort, approvalResponse and prompt alike
+        // (rho/src/rpc.rs). There are no "fires". I had these three as
+        // id-less notifications from phase 2 - and a test asserting it -
+        // until the first end-to-end run against a process that READS
+        // the wire (fake-rho) showed prompt going out without an id and
+        // being ignored, correctly.
+        let kinds = [
             RequestKind::Prompt {
-                message: String::new(),
-                steer: true,
+                message: "say hello".into(),
+                steer: false,
             },
             RequestKind::Abort,
             RequestKind::ApprovalResponse {
-                approved: false,
+                approved: true,
                 message: None,
             },
-        ] {
-            assert!(!k.expects_response(), "{k:?}");
-        }
-        for k in [
             RequestKind::GetState,
-            RequestKind::ListBranches {
-                generation: 0,
-                open_manager: false,
-            },
-            RequestKind::NameBranch {
-                cursor_id: String::new(),
-                name: String::new(),
-            },
-        ] {
-            assert!(k.expects_response(), "{k:?}");
+        ];
+        for k in &kinds {
+            assert!(k.expects_response(), "{} answers", k.name());
+            let line = k.line(7);
+            let v: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(v["id"], json!(7), "{line}");
         }
+        // And the exact wire for the one that was wrong, since this is
+        // the shape rho's own tests use (rho/src/rpc.rs:1677).
+        assert_eq!(
+            kinds[0].line(1),
+            r#"{"id":1,"jsonrpc":"2.0","method":"prompt","params":{"message":"say hello","steer":false}}"#
+        );
     }
 
     #[test]
