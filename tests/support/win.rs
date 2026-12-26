@@ -394,7 +394,10 @@ pub struct Bitmap {
 }
 
 /// An `app::Rgba`'s first three channels, as the pixel checks spell them.
-pub fn rgb(c: rho_win32::app::Rgba) -> (u8, u8, u8) {
+/// A pixel's colour, as the capture reads it and the palettes state it.
+pub type Rgb = (u8, u8, u8);
+
+pub fn rgb(c: rho_win32::app::Rgba) -> Rgb {
     (c.0, c.1, c.2)
 }
 

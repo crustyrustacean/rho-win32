@@ -60,6 +60,9 @@ mod roster_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod stream_tests;
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod theme_tests;
+#[cfg(test)]
 // Spec tests unwrap and expect: that is what tests are for.
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod usage_tests;
@@ -107,12 +110,17 @@ pub struct Theme {
     pub marker: Rgba,
 }
 
-/// The classic Windows light palette.
+/// The light palette, for the user's `AppsUseLightTheme = 1`.
+///
+/// The header is a strip of chrome, not a brand: a step off the paper
+/// in the paper's own grey family, its text the ink. (It was the
+/// notepad's classic blue, inherited with the floor - the one colour
+/// in the window that competed with the transcript's frames.)
 pub const LIGHT: Theme = Theme {
     paper: Rgba(240, 240, 240, 255),
     ink: Rgba(16, 16, 16, 255),
-    header: Rgba(33, 160, 232, 255),
-    header_text: Rgba(255, 255, 255, 255),
+    header: Rgba(224, 224, 224, 255),
+    header_text: Rgba(16, 16, 16, 255),
     marker: Rgba(255, 215, 0, 255),
 };
 
@@ -120,7 +128,7 @@ pub const LIGHT: Theme = Theme {
 pub const DARK: Theme = Theme {
     paper: Rgba(32, 32, 32, 255),
     ink: Rgba(240, 240, 240, 255),
-    header: Rgba(20, 70, 120, 255),
+    header: Rgba(44, 44, 44, 255),
     header_text: Rgba(240, 240, 240, 255),
     marker: Rgba(255, 215, 0, 255),
 };

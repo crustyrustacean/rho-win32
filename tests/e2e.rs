@@ -31,6 +31,33 @@ use support::win;
 /// first, and says so.
 #[test]
 #[ignore = "launches the window; the gate runs it with --ignored"]
+fn the_header_and_status_strips_are_drawn_in_the_palettes_chrome_colour() {
+    support::run(
+        "strips: the header and the status strip are painted, in the palette's header colour",
+        || {
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            let Some(theme) = app.palette()? else {
+                eprintln!("  strips: the paper is not a palette's; pixel check SKIPPED");
+                return Ok(());
+            };
+            let (header, status) = app.strip_pixels()?;
+            let want = win::rgb(theme.header);
+            assert_eq!(
+                header, want,
+                "the header strip is the palette's chrome, not an accent"
+            );
+            assert_eq!(
+                status, want,
+                "the status strip is the same chrome (both are the window's)"
+            );
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
 fn a_redirect_box_takes_typed_text_and_enter_sends_it_to_rho() {
     support::run(
         "redirect: a click on the approval's input focuses it, typing lands there, Enter sends it",
