@@ -46,6 +46,9 @@ mod history_state_tests;
 mod layout_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod modal_layout_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod modal_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -551,6 +554,19 @@ pub fn visible_text(s: &AppState) -> String {
     // The composer, as drawn: the draft, the placeholder, or empty
     // (blurred). Prefixed so a harness can tell an empty box from none.
     lines.push(format!("@composer {}", layout::composer_text(s)));
+    // The open modal, as drawn: its title line and rows, between the
+    // composer and the status. Built from the same rows the panel draws.
+    if s.open_modal != agent::ModalId::None {
+        let (_, rows) = layout::modal_rows(s);
+        lines.push("@modal".to_owned());
+        for row in &rows {
+            match row {
+                layout::Row::Text(t, _) => lines.push(t.clone()),
+                layout::Row::Button { label, .. } => lines.push(format!("[{label}]")),
+                layout::Row::Input { draft, .. } => lines.push(format!("[{draft}]")),
+            }
+        }
+    }
     lines.extend(status_text(s));
     // The scroll, as the app's own account of it: the harness cannot
     // read a position off pixels, and this is what the frame was built

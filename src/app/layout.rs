@@ -74,6 +74,25 @@ pub enum Action {
     Approve(usize),
     Deny(usize),
     Redirect(usize),
+    /// The model picker's filter, as typed.
+    ModelFilter,
+    /// Pick the model with this provider-qualified id.
+    SetModel(String),
+    /// Resume the session file at this path.
+    ResumeSession(String),
+    /// Context management: compact, clear, or start a new session.
+    Compact,
+    Clear,
+    NewSession,
+    /// The branch manager: fork the current branch, switch to one,
+    /// rename (the draft is `branch_name_input`).
+    Fork,
+    SwitchBranch(String),
+    RenameBranch,
+    /// The manager's name input, as typed.
+    BranchName,
+    /// Close the open modal (Escape, or a Close button).
+    CloseModal,
 }
 
 /// The rows for one block at `index`, with the frame it wants.
@@ -452,6 +471,195 @@ pub fn composer_text(s: &super::AppState) -> String {
     }
 }
 
+/// The open modal's content, as rows: `(frame, rows)` with no frame (a
+/// modal is its own panel). rho-egui's text, in its order. No modal
+/// open: no rows.
+pub fn modal_rows(s: &super::AppState) -> (Frame, Vec<Row>) {
+    modal_rows_at(s, now_secs())
+}
+
+/// [`modal_rows`] with the clock supplied, for the sessions' relative
+/// times and for the tests.
+pub fn modal_rows_at(s: &super::AppState, now: u64) -> (Frame, Vec<Row>) {
+    let mut rows = Vec::new();
+    fn t(rows: &mut Vec<Row>, text: &str) {
+        rows.push(Row::Text(text.to_owned(), Style::Response));
+    }
+    fn tn(rows: &mut Vec<Row>, text: &str) {
+        rows.push(Row::Text(text.to_owned(), Style::Note));
+    }
+    match s.open_modal {
+        super::agent::ModalId::None => return (Frame::None, Vec::new()),
+        super::agent::ModalId::Help => help_rows(&mut rows),
+        super::agent::ModalId::Providers => {
+            t(&mut rows, "Providers");
+            for p in &s.providers {
+                let state = if p.reachable { " ✓" } else { " ✗" };
+                let flags = match (p.active, p.is_external) {
+                    (true, true) => " [active, external]",
+                    (true, false) => " [active]",
+                    (false, true) => " [external]",
+                    (false, false) => "",
+                };
+                rows.push(Row::Text(
+                    format!("{}{state}{flags}", p.name),
+                    Style::Response,
+                ));
+            }
+        }
+        super::agent::ModalId::Tools => {
+            t(&mut rows, &format!("Tools ({})", s.tools.len()));
+            if s.tools.is_empty() {
+                tn(&mut rows, "No tools registered.");
+            }
+            for tool in &s.tools {
+                let mut head = tool.name.clone();
+                if !tool.risk.is_empty() {
+                    head.push_str(&format!("    risk: {}", tool.risk));
+                }
+                rows.push(Row::Text(head, Style::Tool));
+                if !tool.description.is_empty() {
+                    tn(&mut rows, &tool.description);
+                }
+                if !tool.parameters.is_empty() {
+                    rows.push(Row::Text(tool.parameters.clone(), Style::Output));
+                }
+            }
+        }
+        super::agent::ModalId::Models => model_rows(s, &mut rows),
+        super::agent::ModalId::Sessions => session_rows(s, now, &mut rows),
+        super::agent::ModalId::Branches => branch_rows(s, &mut rows),
+        super::agent::ModalId::Stats => stats_rows("Session stats", &s.stats_body, &mut rows),
+        super::agent::ModalId::Context => {
+            stats_rows("Context management", &s.stats_body, &mut rows);
+            rows.push(Row::Button {
+                label: "Compact".into(),
+                action: Action::Compact,
+            });
+            rows.push(Row::Button {
+                label: "Clear".into(),
+                action: Action::Clear,
+            });
+            rows.push(Row::Button {
+                label: "New Session".into(),
+                action: Action::NewSession,
+            });
+        }
+    }
+    (Frame::None, rows)
+}
+
+fn model_rows(s: &super::AppState, rows: &mut Vec<Row>) {
+    rows.push(Row::Text("Select model".into(), Style::Response));
+    rows.push(Row::Input {
+        draft: s.model_filter.clone(),
+        action: Action::ModelFilter,
+    });
+    let f = s.model_filter.to_lowercase();
+    let mut shown = 0;
+    for (id, provider) in &s.models {
+        if !f.is_empty() && !id.to_lowercase().contains(&f) && !provider.to_lowercase().contains(&f)
+        {
+            continue;
+        }
+        shown += 1;
+        let current = *id == s.current_model && *provider == s.current_provider;
+        let label = if current {
+            format!("✓ {provider} · {id}")
+        } else {
+            format!("{provider} · {id}")
+        };
+        rows.push(Row::Button {
+            label,
+            action: Action::SetModel(format!("{provider}:{id}")),
+        });
+    }
+    if shown == 0 {
+        rows.push(Row::Text("No models match.".into(), Style::Note));
+    }
+}
+
+fn session_rows(s: &super::AppState, now: u64, rows: &mut Vec<Row>) {
+    rows.push(Row::Text("Resume session".into(), Style::Response));
+    rows.push(Row::Text(
+        "Modified     Entries      Size   Session".into(),
+        Style::Note,
+    ));
+    for e in &s.sessions {
+        let label = format!(
+            "{:<13}{:<14}{:<8}{}",
+            super::usage::relative_time(e.mtime_secs, now),
+            format!("{} entries", e.entry_count),
+            super::usage::format_size_kb(e.size_kb),
+            e.path
+        );
+        rows.push(Row::Button {
+            label,
+            action: Action::ResumeSession(e.path.clone()),
+        });
+    }
+}
+
+fn branch_rows(s: &super::AppState, rows: &mut Vec<Row>) {
+    rows.push(Row::Text("Branches".into(), Style::Response));
+    let n = s.branches.len();
+    rows.push(Row::Text(
+        format!(
+            "{} branch{}. Picking one makes it active; prompts then run on it.",
+            n,
+            if n == 1 { "" } else { "es" }
+        ),
+        Style::Note,
+    ));
+    if s.branches.is_empty() {
+        rows.push(Row::Text("No branches yet.".into(), Style::Note));
+    }
+    for b in &s.branches {
+        let label = if b.active {
+            format!("✓ {}", b.label)
+        } else {
+            b.label.clone()
+        };
+        if b.active {
+            rows.push(Row::Text(label, Style::Response));
+        } else {
+            rows.push(Row::Button {
+                label,
+                action: Action::SwitchBranch(b.cursor_id.clone()),
+            });
+        }
+    }
+    rows.push(Row::Input {
+        draft: s.branch_name_input.clone(),
+        action: Action::BranchName,
+    });
+    rows.push(Row::Button {
+        label: "Rename".into(),
+        action: Action::RenameBranch,
+    });
+    rows.push(Row::Button {
+        label: "Fork".into(),
+        action: Action::Fork,
+    });
+}
+
+fn stats_rows(title: &str, body: &[super::usage::StatSection], rows: &mut Vec<Row>) {
+    rows.push(Row::Text(title.into(), Style::Response));
+    if body.is_empty() {
+        rows.push(Row::Text("Loading session statistics…".into(), Style::Note));
+        return;
+    }
+    for section in body {
+        rows.push(Row::Text(section.title.clone(), Style::Tool));
+        for r in &section.rows {
+            rows.push(Row::Text(
+                format!("{}    {}", r.label, r.value),
+                Style::Response,
+            ));
+        }
+    }
+}
+
 /// Every paper a known palette can have, RGB only: what a blank from a
 /// locked desktop (pure white) can be told apart from. The harness
 /// asks this of the centre pixel before trusting any pixel check.
@@ -561,4 +769,37 @@ impl Scroll {
     pub fn at_bottom(&self, content_h: f32, viewport_h: f32) -> bool {
         self.offset >= Self::max_offset(content_h, viewport_h) - 0.5
     }
+}
+
+/// rho-egui's quick reference, with its menu-bar wording for the
+/// buttons it draws as buttons, and the keys as they are bound here.
+/// What this app does not have yet (text-size zoom) is not promised.
+fn help_rows(rows: &mut Vec<Row>) {
+    rows.push(Row::Text("rho — quick reference".into(), Style::Tool));
+    let text = "Type a message and press Enter to chat with the agent.
+
+Menu bar:
+  Session — list and resume previous sessions
+  Model — pick a model; see configured providers and their status
+  Agent — inspect registered tool schemas; fork, switch, and label session branches
+  View — context usage (Compact, Clear, New Session); session stats (usage, tokens, cost); this panel
+  File — exit
+
+Input: Enter sends, Shift+Enter inserts a newline. Escape closes any open panel.
+
+While the agent is working, your message is sent as a mid-turn
+steering prompt instead of starting a new turn.";
+    for line in text.lines() {
+        rows.push(Row::Text(line.to_owned(), Style::Response));
+    }
+}
+
+/// The clock, in seconds since the epoch. For the sessions' relative
+/// times only; a clock that cannot be read is zero, and every session
+/// reads as ancient rather than wrong.
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }

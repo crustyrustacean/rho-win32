@@ -373,3 +373,36 @@ fn a_missing_role_block_renders_zeros_not_a_panic() {
         "no input: cache hit rate is absent, not 0%"
     );
 }
+
+// ---- 10c(ii): the two picker formatters ---------------------------------
+
+#[test]
+fn relative_time_picks_its_unit_by_distance() {
+    use crate::app::usage::relative_time;
+    let now = 10_000_000_000u64;
+    let t = |delta: u64| relative_time(now - delta, now);
+    assert_eq!(t(0), "just now");
+    assert_eq!(t(59), "just now");
+    assert_eq!(t(60), "1m ago");
+    assert_eq!(t(3599), "59m ago");
+    assert_eq!(t(3600), "1h ago");
+    assert_eq!(t(86_399), "23h ago");
+    assert_eq!(t(86_400), "1d ago");
+    assert_eq!(t(86_400 * 7 - 1), "6d ago");
+    assert_eq!(t(86_400 * 7), "1w ago");
+    assert_eq!(t(86_400 * 30 - 1), "4w ago");
+    assert_eq!(t(86_400 * 30), "1mo ago");
+    // A timestamp in the future (clock skew) saturates to "just now",
+    // never panics.
+    assert_eq!(relative_time(now + 5000, now), "just now");
+}
+
+#[test]
+fn size_kb_reads_as_k_below_a_mebibyte_and_m_above() {
+    use crate::app::usage::format_size_kb;
+    assert_eq!(format_size_kb(0), "0K");
+    assert_eq!(format_size_kb(1023), "1023K");
+    assert_eq!(format_size_kb(1024), "1.0M");
+    assert_eq!(format_size_kb(1536), "1.5M");
+    assert_eq!(format_size_kb(10 * 1024), "10.0M");
+}

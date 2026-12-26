@@ -33,6 +33,37 @@ pub fn cache_hit_rate(input: u64, cached: u64) -> String {
     format!("{pct:.0}%")
 }
 
+/// A modification time as a relative phrase - "just now", "3h ago" -
+/// by distance from `now`. Pure: the caller supplies the clock, so
+/// this is testable at every boundary. A timestamp in the future
+/// (clock skew) is "just now".
+pub fn relative_time(secs: u64, now: u64) -> String {
+    let delta = now.saturating_sub(secs);
+    if delta < 60 {
+        "just now".to_owned()
+    } else if delta < 3600 {
+        format!("{}m ago", delta / 60)
+    } else if delta < 86_400 {
+        format!("{}h ago", delta / 3600)
+    } else if delta < 86_400 * 7 {
+        format!("{}d ago", delta / 86_400)
+    } else if delta < 86_400 * 30 {
+        format!("{}w ago", delta / (86_400 * 7))
+    } else {
+        format!("{}mo ago", delta / (86_400 * 30))
+    }
+}
+
+/// A session file's size. rho reports whole KiB (`sizeKb`): as `K`
+/// below a mebibyte, as `M` above.
+pub fn format_size_kb(size_kb: u64) -> String {
+    if size_kb >= 1024 {
+        format!("{:.1}M", size_kb as f64 / 1024.0)
+    } else {
+        format!("{size_kb}K")
+    }
+}
+
 /// A single label/value pair in a stats table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatRow {
