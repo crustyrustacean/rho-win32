@@ -437,6 +437,16 @@ pub fn palette_for(theme: &Theme) -> &'static Palette {
     }
 }
 
+/// Every paper a known palette can have, RGB only: what a blank from a
+/// locked desktop (pure white) can be told apart from. The harness
+/// asks this of the centre pixel before trusting any pixel check.
+pub fn known_papers() -> Vec<(u8, u8, u8)> {
+    [&super::LIGHT, &super::DARK, &super::HIGH_CONTRAST]
+        .into_iter()
+        .map(|t| (t.paper.0, t.paper.1, t.paper.2))
+        .collect()
+}
+
 /// The transcript's blocks as `(frame, rows)`, the input to [`place`].
 pub fn blocks(s: &super::AppState) -> Vec<(Frame, Vec<Row>)> {
     s.transcript

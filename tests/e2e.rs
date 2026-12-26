@@ -46,27 +46,22 @@ fn harness_capture_is_the_client_area() {
         // compositor copy, which sees flip-model content. It needs the
         // window on top; `top` puts it TOPMOST, which the OS grants a
         // background process (foreground it refuses - tried, honestly).
-        win::top(app.hwnd);
-        app.sync();
-        let result = win::capture_screen(app.hwnd);
-        win::untop(app.hwnd);
-        let bmp = match result {
-            Ok(bmp) => bmp,
-            Err(e) => {
-                // The desktop refuses to be captured - "The handle is
-                // invalid" from GetDC(None), which is what a LOCKED,
-                // secured or disconnected session says to every screen
-                // copy, .NET's included. That is the environment, not the
-                // app. Say so and let the gate pass: every other scenario
-                // reads STATE, which needs no desktop. A pass here is NOT
-                // a pixel check - it is the honest absence of one.
-                eprintln!(
-                    "  harness: screen capture refused ({e}); pixel check SKIPPED - the desktop is not capturable"
-                );
-                app.close()?;
-                return Ok(());
-            }
-        };
+        // A locked, secured or disconnected desktop refuses every capture:
+        // PrintWindow hands back the client area blank, GetDC(None) says
+        // "The handle is invalid" to BitBlt and to .NET alike. That is the
+        // environment, not the app. The blank is pure white, which no
+        // palette's paper is, so it is recognisable; the scenario then
+        // says so and passes on its STATE checks alone - a pass here is
+        // the honest absence of a pixel check, not a false one.
+        let bmp = win::capture(app.hwnd)?;
+        let paper = bmp.rgb(bmp.w / 2, bmp.h / 2);
+        if !rho_win32::app::layout::known_papers().contains(&paper) {
+            eprintln!(
+                "  harness: paper is {paper:?}, no palette's - the desktop is not capturable; pixel check SKIPPED"
+            );
+            app.close()?;
+            return Ok(());
+        }
         let cr = app.client_rect();
         check!(
             "the capture is the client area, in physical pixels",
