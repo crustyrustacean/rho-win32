@@ -198,6 +198,12 @@ impl App {
         }
         let mut cmd = Command::new(&exe);
         cmd.args(args);
+        // Every harness launch rasterises on the CPU. The harness
+        // creates and destroys a dozen GPU render targets per run, and
+        // on a hybrid-GPU laptop that took the display driver down - a
+        // VIDEO_TDR_FAILURE bugcheck, and the machine rebooted. A test
+        // may not do that. The same Direct2D, the same pixels, no GPU.
+        cmd.env("RHO_WIN32_SOFTWARE", "1");
         for (k, v) in env {
             cmd.env(k, v);
         }

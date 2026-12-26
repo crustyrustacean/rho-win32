@@ -60,8 +60,14 @@ pub enum Row {
     Text(String, Style),
     /// A button, with the action it performs.
     Button { label: String, action: Action },
-    /// A one-line text input, with its draft and the action for its submit.
-    Input { draft: String, action: Action },
+    /// A one-line text input: its draft (what the user has typed), the
+    /// action for its submit, and the hint shown while the draft is
+    /// empty - which is what makes an empty box say what it is for.
+    Input {
+        draft: String,
+        action: Action,
+        hint: String,
+    },
 }
 
 /// What clicking something does. The app decides; the floor reports the
@@ -258,6 +264,7 @@ fn approval_rows(
             rows.push(Row::Input {
                 draft: redirect_draft.unwrap_or("").to_owned(),
                 action: Action::Redirect(index),
+                hint: "redirect with instructions…".into(),
             });
         }
         ApprovalResolution::Approved => rows.push(Row::Text("✓ approved".into(), Style::Note)),
@@ -577,6 +584,7 @@ fn model_rows(s: &super::AppState, rows: &mut Vec<Row>) {
     rows.push(Row::Input {
         draft: s.model_filter.clone(),
         action: Action::ModelFilter,
+        hint: "filter…".into(),
     });
     let f = s.model_filter.to_lowercase();
     let mut shown = 0;
@@ -655,6 +663,7 @@ fn branch_rows(s: &super::AppState, rows: &mut Vec<Row>) {
     rows.push(Row::Input {
         draft: s.branch_name_input.clone(),
         action: Action::BranchName,
+        hint: "branch name (empty clears)".into(),
     });
     rows.push(Row::Button {
         label: "Rename".into(),

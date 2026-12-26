@@ -67,3 +67,23 @@ fn high_contrast_keeps_its_system_header() {
     assert_eq!(HIGH_CONTRAST.header, Rgba(0, 0, 255, 255));
     assert!(contrast(HIGH_CONTRAST.header_text, HIGH_CONTRAST.header) >= 4.5);
 }
+
+/// The switch is `RHO_WIN32_SOFTWARE=1`, exactly - absent, empty, or
+/// any other value means hardware. The harness's safety depends on the
+/// "1" being the only spelling that counts.
+#[test]
+fn software_rendering_is_opt_in_by_exactly_one() {
+    for (v, want) in [
+        (Some("1"), true),
+        (Some(""), false),
+        (Some("true"), false),
+        (Some("0"), false),
+        (None, false),
+    ] {
+        assert_eq!(
+            super::software_rendering_for(v),
+            want,
+            "RHO_WIN32_SOFTWARE={v:?}"
+        );
+    }
+}

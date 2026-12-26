@@ -267,11 +267,9 @@ fn the_model_filter_is_an_input_row() {
     };
     app.model_filter = "son".into();
     let (_, rows) = modal_rows(&app);
-    assert!(
-        rows.iter().any(
-            |r| matches!(r, Row::Input { draft, action: Action::ModelFilter } if draft == "son")
-        )
-    );
+    assert!(rows.iter().any(
+        |r| matches!(r, Row::Input { draft, action: Action::ModelFilter, .. } if draft == "son")
+    ));
 }
 
 #[test]
@@ -610,4 +608,44 @@ fn every_panel_ends_with_a_close_button() {
     // And no modal, no button.
     let app = AppState::default();
     assert!(modal_rows(&app).1.is_empty());
+}
+
+/// Every input shows its hint when empty - rho-egui's words - and its
+/// draft when not. The redirect box was an empty rectangle with no
+/// label, which reads as "what is this?".
+#[test]
+fn an_empty_input_shows_its_hint_and_a_draft_hides_it() {
+    use crate::app::block::{ApprovalResolution, ChatBlock};
+    let mut app = AppState::default();
+    app.transcript.push(ChatBlock::Approval {
+        tool: "bash".into(),
+        arguments: "{}".into(),
+        risk: "high".into(),
+        resolution: ApprovalResolution::Pending,
+    });
+    let text = crate::app::visible_text(&app);
+    assert!(
+        text.contains("> redirect with instructions…"),
+        "the redirect box's hint: {text}"
+    );
+    // A draft replaces the hint.
+    app.redirect_texts.insert(0, "only the target dir".into());
+    let text = crate::app::visible_text(&app);
+    assert!(text.contains("> only the target dir"), "{text}");
+    assert!(!text.contains("redirect with instructions"), "{text}");
+
+    // The model filter and the branch name, in rho-egui's words.
+    let mut app = AppState::default();
+    app.open_panel(ModalId::Models);
+    let text = crate::app::visible_text(&app);
+    assert!(
+        text.contains("[filter…]"),
+        "the model filter's hint: {text}"
+    );
+    app.open_panel(ModalId::Branches);
+    let text = crate::app::visible_text(&app);
+    assert!(
+        text.contains("[branch name (empty clears)]"),
+        "the branch name's hint: {text}"
+    );
 }

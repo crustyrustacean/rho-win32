@@ -95,6 +95,25 @@ pub fn scrim(paper: Rgba) -> Rgba {
     Rgba(d(r), d(g), d(b), a)
 }
 
+/// Whether the window should rasterise on the CPU. The e2e harness
+/// sets `RHO_WIN32_SOFTWARE=1` for every launch: it launches the real
+/// window dozens of times per run, each creating and destroying a GPU
+/// render target, and on a hybrid-GPU laptop that took the display
+/// driver down - a VIDEO_TDR_FAILURE bugcheck, the whole machine
+/// rebooted - which is not a thing a test may do. Software rendering
+/// is the same Direct2D with no GPU: the same pixels, read honestly.
+/// A user never sets it; the app ships hardware.
+pub fn software_rendering() -> bool {
+    software_rendering_for(std::env::var("RHO_WIN32_SOFTWARE").ok().as_deref())
+}
+
+/// The decision, pure: exactly `Some("1")` - absent, empty, or any
+/// other value means hardware. The harness's safety depends on the
+/// "1" being the only spelling that counts.
+pub fn software_rendering_for(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
 /// A named palette: every color the window draws with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
@@ -579,7 +598,9 @@ pub fn transcript_lines(s: &AppState) -> Vec<String> {
         .map(|row| match row {
             layout::Row::Text(t, _) => t,
             layout::Row::Button { label, .. } => format!("[{label}]"),
-            layout::Row::Input { draft, .. } => format!("> {draft}"),
+            layout::Row::Input { draft, hint, .. } => {
+                format!("> {}", if draft.is_empty() { hint } else { draft })
+            }
         })
         .collect()
 }
@@ -602,7 +623,10 @@ pub fn visible_text(s: &AppState) -> String {
             match row {
                 layout::Row::Text(t, _) => lines.push(t.clone()),
                 layout::Row::Button { label, .. } => lines.push(format!("[{label}]")),
-                layout::Row::Input { draft, .. } => lines.push(format!("[{draft}]")),
+                layout::Row::Input { draft, hint, .. } => {
+                    let shown = if draft.is_empty() { hint } else { draft };
+                    lines.push(format!("[{shown}]"));
+                }
             }
         }
         // The keyboard cursor's row, when one is selected - what the

@@ -45,8 +45,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Factory,
-    ID2D1HwndRenderTarget, ID2D1SolidColorBrush,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT,
+    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -460,8 +460,16 @@ impl D2dRenderer {
 
     /// (Re)creates the device-dependent half for `hwnd` at `pixels` size.
     fn create_target(&mut self, hwnd: HWND, pixels: D2D_SIZE_U) -> Result<()> {
+        // The app's decision (a user never sets it; the harness always
+        // does): software rasterises on the CPU with the same Direct2D -
+        // no GPU target created and destroyed dozens of times per run.
+        let r#type = if app::software_rendering() {
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE
+        } else {
+            D2D1_RENDER_TARGET_TYPE_DEFAULT
+        };
         let props = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            r#type,
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
                 alphaMode: D2D1_ALPHA_MODE_IGNORE, // the window is opaque
@@ -591,9 +599,12 @@ impl D2dRenderer {
             for row in &frame.modal {
                 let (text, max_w, max_h) = match row {
                     app::layout::Row::Text(t, _) => (t.clone(), text_w, f32::MAX),
-                    app::layout::Row::Button { label, .. }
-                    | app::layout::Row::Input { draft: label, .. } => {
-                        (label.clone(), f32::MAX, m.button_h)
+                    app::layout::Row::Button { label, .. } => (label.clone(), f32::MAX, m.button_h),
+                    // An empty input shows its hint, in the faint ink
+                    // (its style, set in layout_modal, says so).
+                    app::layout::Row::Input { draft, hint, .. } => {
+                        let shown = if draft.is_empty() { hint } else { draft };
+                        (shown.clone(), f32::MAX, m.input_h)
                     }
                 };
                 self.modal_text.push(self.dwrite.CreateTextLayout(
@@ -648,7 +659,20 @@ impl D2dRenderer {
             let top = card.top + MODAL_PAD + p.top - lift;
             let (kind, style, text) = match row {
                 app::layout::Row::Text(_, style) => (RowKind::Text, *style, Some(ti)),
-                _ => (RowKind::Button, app::layout::Style::Button, None),
+                // An empty input shows its hint in the faint ink; with a
+                // draft, the button's ink (the modal's input is a filter).
+                app::layout::Row::Input { draft, .. } => (
+                    RowKind::Input,
+                    if draft.is_empty() {
+                        app::layout::Style::Note
+                    } else {
+                        app::layout::Style::Button
+                    },
+                    None,
+                ),
+                app::layout::Row::Button { .. } => {
+                    (RowKind::Button, app::layout::Style::Button, None)
+                }
             };
             let is_text = matches!(row, app::layout::Row::Text(_, _));
             let is_input = matches!(row, app::layout::Row::Input { .. });
@@ -795,13 +819,19 @@ impl D2dRenderer {
                         }),
                         None,
                     ),
-                    app::layout::Row::Input { draft, .. } => (
+                    app::layout::Row::Input { draft, hint, .. } => (
                         RowKind::Input,
-                        app::layout::Style::Output,
+                        // The hint is the faint ink; the draft, the output's.
+                        if draft.is_empty() {
+                            app::layout::Style::Note
+                        } else {
+                            app::layout::Style::Output
+                        },
                         Some(unsafe {
                             // SAFETY: plain DWrite call; factory and format are live.
+                            let shown = if draft.is_empty() { hint } else { draft };
                             self.dwrite.CreateTextLayout(
-                                &draft.encode_utf16().collect::<Vec<_>>(),
+                                &shown.encode_utf16().collect::<Vec<_>>(),
                                 &self.doc_format,
                                 (inner_right - inner_left - 2.0 * m.padding).max(0.0),
                                 m.input_h,
@@ -2090,6 +2120,7 @@ mod transcript_tests {
                 Row::Input {
                     draft: "use tabs".into(),
                     action: Action::Redirect(0),
+                    hint: String::new(),
                 },
             ],
         )]);

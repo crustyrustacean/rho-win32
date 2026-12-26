@@ -275,7 +275,8 @@ fn a_pending_approval_offers_three_actions_and_shows_its_redirect_draft() {
     assert!(
         rows.contains(&Row::Input {
             draft: "use tabs".into(),
-            action: Action::Redirect(4)
+            action: Action::Redirect(4),
+            hint: "redirect with instructions…".into()
         }),
         "{rows:?}"
     );
@@ -476,6 +477,7 @@ fn place_stacks_blocks_with_gaps_and_pads_only_framed_ones() {
                 Row::Input {
                     draft: String::new(),
                     action: Action::Redirect(0),
+                    hint: "redirect with instructions…".into(),
                 },
             ],
         ),
