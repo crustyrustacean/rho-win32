@@ -527,6 +527,9 @@ pub fn transcript_lines(s: &AppState) -> Vec<String> {
 pub fn visible_text(s: &AppState) -> String {
     let mut lines = vec![title_text(s), header_text(s)];
     lines.extend(transcript_lines(s));
+    // The composer, as drawn: the draft, the placeholder, or empty
+    // (blurred). Prefixed so a harness can tell an empty box from none.
+    lines.push(format!("@composer {}", layout::composer_text(s)));
     lines.extend(status_text(s));
     // The scroll, as the app's own account of it: the harness cannot
     // read a position off pixels, and this is what the frame was built
@@ -598,6 +601,41 @@ pub struct KeyEvent {
     pub key: Key,
     pub modifiers: Modifiers,
     pub repeat: bool,
+}
+
+/// Pairs the UTF-16 units of `WM_CHAR` into `char`s. Windows posts a
+/// supplementary character (an emoji, say) as two messages: a high
+/// surrogate, then a low one. The high is held until the low arrives;
+/// anything unpaired is dropped, by Unicode's rule for ill-formed
+/// text - never emitted as a char, never merged with its neighbour.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Utf16Decoder {
+    /// The high surrogate waiting for its low half.
+    pending: Option<u16>,
+}
+
+impl Utf16Decoder {
+    /// Feed one unit. `Some(char)` when one is complete.
+    pub fn push(&mut self, unit: u16) -> Option<char> {
+        match (self.pending.take(), unit) {
+            // A high surrogate while none is pending: hold it.
+            (None, (0xD800..=0xDBFF)) => {
+                self.pending = Some(unit);
+                None
+            }
+            // Pending high + low: the pair.
+            (Some(high), (0xDC00..=0xDFFF)) => {
+                let c = 0x10000 + (((high - 0xD800) as u32) << 10) + (unit - 0xDC00) as u32;
+                char::from_u32(c)
+            }
+            // Anything else with a pending high: the high was unpaired
+            // (dropped), and this unit is judged on its own - which a
+            // high surrogate means holding.
+            (Some(_), _) => self.push(unit),
+            // No pending, a normal unit: the char.
+            (None, u) => char::from_u32(u as u32),
+        }
+    }
 }
 
 /// The floor has laid the transcript out: it is `content_h` tall in a
@@ -811,6 +849,7 @@ mod tests {
             "hello
 hi there
 ✓ compacted
+@composer Type a message... (Enter to send, Shift+Enter for newline)
 Session statistics unavailable
 @scroll following",
             "{text}"

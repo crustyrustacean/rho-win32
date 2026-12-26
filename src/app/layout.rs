@@ -437,6 +437,21 @@ pub fn palette_for(theme: &Theme) -> &'static Palette {
     }
 }
 
+/// What the composer box shows: the draft if there is one, else the
+/// placeholder - but only while the composer has the keyboard. Blurred,
+/// the box is empty: "Enter to send" would be a promise about a key
+/// that is the redirect box's, or a modal's.
+pub fn composer_text(s: &super::AppState) -> String {
+    if !s.composer.text.is_empty() {
+        return s.composer.text.clone();
+    }
+    if s.composer.focused {
+        s.composer.placeholder(s.busy).to_owned()
+    } else {
+        String::new()
+    }
+}
+
 /// Every paper a known palette can have, RGB only: what a blank from a
 /// locked desktop (pure white) can be told apart from. The harness
 /// asks this of the centre pixel before trusting any pixel check.

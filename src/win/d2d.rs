@@ -70,6 +70,13 @@ const DOC_FONT_SIZE: f32 = 14.0;
 /// The status strip at the bottom of the window, in DIPs.
 const STATUS_HEIGHT: f32 = 24.0;
 const STATUS_FONT_SIZE: f32 = 11.5;
+/// The composer band between the transcript and the status strip, and
+/// its text size, in DIPs. Two lines of room: a prompt with a newline
+/// in it still reads without scrolling.
+const COMPOSER_HEIGHT: f32 = 52.0;
+const COMPOSER_FONT_SIZE: f32 = 13.0;
+/// The composer box's inset from its band, and the text's from the box.
+const COMPOSER_PAD: f32 = 8.0;
 
 // Colors used to be constants here (former [PAIN] #5). They are now the
 // app's decision: `Frame` carries the resolved `Theme`, and the brushes
@@ -115,6 +122,12 @@ pub(super) struct Frame {
     palette: app::layout::Palette,
     /// How far the transcript is scrolled up, in DIPs (0 = the top).
     scroll_offset: f32,
+    /// What the composer box shows: the draft, or the placeholder, or
+    /// nothing when blurred (app::layout::composer_text).
+    composer: Vec<u16>,
+    /// Whether that text is a draft (drawn in the ink) or a placeholder
+    /// (drawn faint).
+    composer_is_draft: bool,
 }
 
 /// One block of the transcript as the floor draws it: a frame, then rows.
@@ -134,6 +147,8 @@ impl Frame {
             transcript: Vec::new(),
             palette: *app::layout::palette_for(&theme),
             scroll_offset: 0.0,
+            composer: Vec::new(),
+            composer_is_draft: false,
         }
     }
 }
@@ -153,6 +168,8 @@ pub(super) fn frame(state: &app::AppState) -> Frame {
             .collect(),
         palette: *app::layout::palette_for(&state.theme),
         scroll_offset: state.scroll.resolved(),
+        composer: app::layout::composer_text(state).encode_utf16().collect(),
+        composer_is_draft: !state.composer.text.is_empty(),
     }
 }
 
@@ -178,6 +195,9 @@ pub(super) struct D2dRenderer {
     layout: Option<IDWriteTextLayout>,
     /// The status bar's panes, one layout each, in draw order.
     status_layouts: Vec<IDWriteTextLayout>,
+    /// The composer's text, and its format (a size of its own).
+    composer_layout: Option<IDWriteTextLayout>,
+    composer_format: IDWriteTextFormat,
     /// One text layout per `Row::Text` of the transcript, in order, and
     /// where every row was placed. Both rebuilt by every `layout()`.
     row_layouts: Vec<IDWriteTextLayout>,
@@ -247,12 +267,14 @@ impl D2dRenderer {
         let text_format = make_text_format(&dwrite, HEADER_FONT_SIZE)?;
         let doc_format = make_text_format(&dwrite, DOC_FONT_SIZE)?;
         let status_format = make_text_format(&dwrite, STATUS_FONT_SIZE)?;
+        let composer_format = make_text_format(&dwrite, COMPOSER_FONT_SIZE)?;
         Ok(Self {
             d2d,
             dwrite,
             text_format,
             doc_format,
             status_format,
+            composer_layout: None,
             target: None,
             layout: None,
             status_layouts: Vec::new(),
@@ -261,6 +283,7 @@ impl D2dRenderer {
             flat: Vec::new(),
             content_height: 0.0,
             window_h: 0.0,
+            composer_format,
         })
     }
 
@@ -386,6 +409,17 @@ impl D2dRenderer {
                     )
                 })
                 .collect::<Result<Vec<_>>>()?;
+        }
+        // SAFETY: plain DWrite call; the factory and format are live.
+        unsafe {
+            let composer_w = (width_dip - 2.0 * MARGIN - 2.0 * COMPOSER_PAD).max(0.0);
+            let composer_h = (COMPOSER_HEIGHT - 2.0 * COMPOSER_PAD).max(0.0);
+            self.composer_layout = Some(self.dwrite.CreateTextLayout(
+                &frame.composer,
+                &self.composer_format,
+                composer_w,
+                composer_h,
+            )?);
         }
         self.layout_rows(frame, width_dip)
     }
@@ -609,7 +643,8 @@ impl D2dRenderer {
                 .FillRectangle(&band(frame_width, 0.0, HEADER_HEIGHT), &target.header);
             // The canvas: everything between the two strips. Defined
             // once - it is the body's fill and, below, its clip.
-            let body = band(frame_width, HEADER_HEIGHT, frame_height - STATUS_HEIGHT);
+            let composer_top = frame_height - STATUS_HEIGHT - COMPOSER_HEIGHT;
+            let body = band(frame_width, HEADER_HEIGHT, composer_top);
             target.rt.FillRectangle(&body, &target.body);
             // The transcript column, from the top of the body, in the
             // clip: a long transcript must never paint over the strips.
@@ -717,13 +752,36 @@ impl D2dRenderer {
             // - creating one HERE was a `?` inside the clip pair, and an
             // early return between Push and Pop leaves D2D's clip stack
             // unbalanced on top of skipping ValidateRect ([PAIN] #35).
-            target
-                .rt
-                .PushAxisAlignedClip(&body, D2D1_ANTIALIAS_MODE_ALIASED);
-            // The body is where the transcript, composer and modals land;
-            // they are drawn by the chat renderer when it arrives. The
-            // clip stays so nothing can ever land on the chrome.
-            target.rt.PopAxisAlignedClip();
+            // The composer: a bordered box in its band above the status
+            // strip, the draft in the ink or the placeholder faint. The
+            // border is the palette's edge - an input's, as a button's.
+            // Chrome, like the strips: outside every clip.
+            let composer_band = band(frame_width, composer_top, frame_height - STATUS_HEIGHT);
+            target.rt.FillRectangle(&composer_band, &target.body);
+            let box_rect = D2D_RECT_F {
+                left: MARGIN,
+                top: composer_top + COMPOSER_PAD,
+                right: frame_width - MARGIN,
+                bottom: composer_top + COMPOSER_HEIGHT - COMPOSER_PAD,
+            };
+            target.fill.SetColor(&color(frame.palette.edge));
+            target.rt.DrawRectangle(&box_rect, &target.fill, 1.0, None);
+            if let Some(layout) = &self.composer_layout {
+                target.fill.SetColor(&color(if frame.composer_is_draft {
+                    frame.palette.ink(app::layout::Style::User)
+                } else {
+                    frame.palette.ink(app::layout::Style::Note)
+                }));
+                target.rt.DrawTextLayout(
+                    Vector2 {
+                        x: box_rect.left + COMPOSER_PAD,
+                        y: box_rect.top + COMPOSER_PAD,
+                    },
+                    layout,
+                    &target.fill,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            }
 
             // The status strip: a rule on top, the header's background
             // (it is chrome, like the header), and the panes laid out
@@ -784,7 +842,7 @@ impl D2dRenderer {
     /// height of the last layout: the body minus the top margin and the
     /// gap above the status strip.
     pub(super) fn viewport_height(&self) -> f32 {
-        (self.window_h - HEADER_HEIGHT - STATUS_HEIGHT - 2.0 * MARGIN).max(0.0)
+        (self.window_h - HEADER_HEIGHT - STATUS_HEIGHT - COMPOSER_HEIGHT - 2.0 * MARGIN).max(0.0)
     }
 
     /// How many frame fills and rows the last layout produced.

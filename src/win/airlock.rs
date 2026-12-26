@@ -31,8 +31,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
-    PostQuitMessage, SetWindowLongPtrW, SetWindowTextW, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_DPICHANGED, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
+    PostQuitMessage, SetWindowLongPtrW, SetWindowTextW, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND,
+    WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
     WM_SETTINGCHANGE, WM_SIZE,
 };
 use windows::core::HSTRING;
@@ -60,6 +60,9 @@ pub(super) struct WindowBundle {
     /// Dropped at WM_NCDESTROY with the rest of the bundle, which kills
     /// and reaps the child.
     pub rho: Option<Rho>,
+    /// Pairs `WM_CHAR`'s UTF-16 units into chars. The floor's, not the
+    /// app's: it is how Windows delivers a character, not a decision.
+    pub utf16: app::Utf16Decoder,
 }
 
 /// The harness's "what are you showing?" query (tests/support/win.rs
@@ -189,6 +192,10 @@ unsafe fn dispatch(
         }
         WM_KEYDOWN => {
             on_key(hwnd, wparam, lparam);
+            Ok(LRESULT(0))
+        }
+        WM_CHAR => {
+            on_char(hwnd, wparam);
             Ok(LRESULT(0))
         }
         WM_MOUSEWHEEL => {
@@ -349,6 +356,31 @@ fn on_key(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
         repeat: is_repeat(lparam.0),
     };
     decide(hwnd, |s| app::handle_key(s, event));
+}
+
+/// `WM_CHAR`: one UTF-16 unit of typed text (TranslateMessage made it
+/// from the WM_KEYDOWN). Paired with a held surrogate if need be, then
+/// to the composer - which ignores it when it does not have the
+/// keyboard. Control characters come through here too (Enter as 0x0D,
+/// Backspace as 0x08, Escape as 0x1B): they are the key handler's
+/// business, already delivered as WM_KEYDOWN, so they are not text.
+fn on_char(hwnd: HWND, wparam: WPARAM) {
+    let unit = (wparam.0 & 0xFFFF) as u16;
+    let effects = bundle(hwnd).with_bundle(|b| {
+        let Some(c) = b.utf16.push(unit) else {
+            return Effects::none();
+        };
+        // Control chars (U+0000..U+001F) are keys, not text. Enter,
+        // Tab and Backspace arrived as WM_KEYDOWN first; letting them
+        // in here would put a newline in the draft under every submit.
+        if c.is_control() {
+            return Effects::none();
+        }
+        b.state.handle_char(c.encode_utf8(&mut [0u8; 4]))
+    });
+    if let Some(effects) = effects {
+        act(hwnd, effects);
+    }
 }
 
 /// Which modifier keys are down right now, read from the keyboard state

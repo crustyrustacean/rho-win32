@@ -361,6 +361,16 @@ impl App {
 
     /// `notches` of the mouse wheel over the window. Positive is away
     /// from the user, which the app reads as "toward older rows".
+    /// Type text into the composer, as the keyboard would.
+    pub fn type_text(&self, text: &str) {
+        win::type_text(self.hwnd, text);
+    }
+
+    /// Press a key (virtual-key code).
+    pub fn key(&self, vk: u32) {
+        win::key(self.hwnd, vk);
+    }
+
     pub fn wheel(&self, notches: i16) {
         const WM_MOUSEWHEEL: u32 = 0x020A;
         let w = ((notches as i32) * 120) << 16;

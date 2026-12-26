@@ -160,3 +160,37 @@ fn the_scroll_is_reported_from_geometry_and_the_wheel_does_not_disturb_a_short_t
         },
     );
 }
+
+#[test]
+#[ignore]
+fn typed_text_reaches_the_composer_and_enter_sends_it() {
+    support::run(
+        "composer: WM_CHAR lands in the box, Backspace edits, Enter sends it",
+        || {
+            let mut app = App::launch(&[])?;
+            app.wait_title("Connected")?;
+            app.wait_text("@composer Type a message")?;
+            app.type_text("fix ");
+            app.type_text("the bug");
+            app.wait_text("@composer fix the bug")?;
+            // Backspace one char, then Ctrl+Backspace the word.
+            app.key(0x08);
+            app.wait_text("@composer fix the bu")?;
+            // Shift+Enter is a newline, not a send: the box keeps the draft.
+            // (Shift is read from GetKeyState, which a posted message cannot
+            // set; so this half is proven by the unit test, not here.)
+            // Enter sends: the box empties and the user's line lands in the
+            // transcript. Against the real rho, which has no provider, the
+            // turn may error afterwards - that is not this scenario's claim.
+            app.key(0x0D);
+            app.wait_text("@composer Type a message")?;
+            let shown = app.visible_text();
+            assert!(
+                shown.contains("fix the bu"),
+                "the prompt is in the transcript: {shown:?}"
+            );
+            app.close()?;
+            Ok(())
+        },
+    );
+}

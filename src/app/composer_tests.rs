@@ -303,3 +303,90 @@ fn a_held_enter_does_not_double_submit() {
     let effects = handle_key(&mut app, again);
     assert!(sent(&effects).is_empty(), "the repeat found an empty box");
 }
+
+// ---- what the composer box shows -----------------------------------------
+
+#[test]
+fn an_empty_composer_shows_the_placeholder_a_draft_shows_itself() {
+    let mut app = AppState::default();
+    let shown = crate::app::layout::composer_text(&app);
+    assert_eq!(
+        shown,
+        "Type a message... (Enter to send, Shift+Enter for newline)"
+    );
+    app.handle_char("fix the bug");
+    assert_eq!(
+        crate::app::layout::composer_text(&app),
+        "fix the bug",
+        "the draft, verbatim"
+    );
+}
+
+#[test]
+fn the_placeholder_says_steer_once_the_agent_runs() {
+    let mut app = AppState::default();
+    app.handle_event(RhoEvent::AgentStart);
+    assert!(
+        crate::app::layout::composer_text(&app).starts_with("Steer the agent"),
+        "busy: the empty box offers a steer"
+    );
+}
+
+#[test]
+fn the_placeholder_says_which_box_has_the_keyboard() {
+    // Blurred: the redirect box or a modal owns Enter. The placeholder
+    // must not promise "Enter to send" for a key that is not ours.
+    let mut app = AppState::default();
+    app.composer.blur();
+    assert_eq!(crate::app::layout::composer_text(&app), "");
+}
+
+// ---- WM_CHAR's UTF-16 units, paired --------------------------------------
+
+#[test]
+fn utf16_units_pair_into_chars_and_lone_ones_are_dropped() {
+    use crate::app::Utf16Decoder;
+    let mut d = Utf16Decoder::default();
+    // BMP chars come straight through, one unit each.
+    assert_eq!(d.push(b'a' as u16), Some('a'));
+    assert_eq!(d.push(0x00E9), Some('é'));
+    // A supplementary char is two units: the high surrogate is HELD
+    // until the low one arrives - never emitted alone, never dropped.
+    assert_eq!(d.push(0xD83D), None, "the high surrogate waits");
+    assert_eq!(d.push(0xDE00), Some('\u{1F600}'), "and the pair is 😀");
+    // A lone low surrogate is not a char: dropped, by Unicode's rule.
+    assert_eq!(d.push(0xDE00), None);
+    // A lone HIGH surrogate followed by a normal char: the surrogate is
+    // dropped and the char comes through - not swallowed with it.
+    assert_eq!(d.push(0xD83D), None);
+    assert_eq!(d.push(b'b' as u16), Some('b'));
+    // A high surrogate followed by another high surrogate: the first is
+    // dropped (replaced), the second is held.
+    assert_eq!(d.push(0xD83D), None);
+    assert_eq!(d.push(0xD83D), None);
+    assert_eq!(d.push(0xDE00), Some('\u{1F600}'));
+}
+
+#[test]
+fn visible_text_carries_the_composer() {
+    let mut app = AppState::default();
+    let text = crate::app::visible_text(&app);
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("@composer "))
+        .expect("a @composer line");
+    assert!(
+        line.contains("Type a message"),
+        "the placeholder, as drawn: {line}"
+    );
+    app.handle_char("fix the bug");
+    let text = crate::app::visible_text(&app);
+    assert!(
+        text.contains("@composer fix the bug"),
+        "the draft, as drawn"
+    );
+    assert!(
+        !text.contains("Type a message"),
+        "and no longer the placeholder"
+    );
+}

@@ -171,6 +171,7 @@ pub fn run(width: i32, height: i32, state: AppState) -> Result<()> {
             renderer,
             menu,
             rho: None,
+            utf16: app::Utf16Decoder::default(),
         }));
         // From here the raw pointer is the window's: WM_NCCREATE parks it
         // and WM_NCDESTROY frees it. If creation fails BEFORE WM_NCCREATE,

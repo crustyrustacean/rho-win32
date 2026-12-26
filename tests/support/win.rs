@@ -15,8 +15,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID,
     GetWindowThreadProcessId, HWND_TOPMOST, IDCANCEL, IDNO, IDOK, IDYES, IsWindow, IsWindowVisible,
     PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW,
-    SetWindowPos, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_SETTEXT,
+    SetWindowPos, WM_CHAR, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_SETTEXT,
 };
 
 /// Once per process, before any window call: per-monitor-v2, the same as
@@ -269,6 +269,17 @@ pub fn client_origin(h: HWND) -> super::Result<(i32, i32)> {
 pub fn key(h: HWND, vk: u32) {
     post(h, WM_KEYDOWN, vk as usize, 0);
     post(h, WM_KEYUP, vk as usize, 0);
+    fence(h);
+}
+
+/// Type text as the keyboard would: one WM_CHAR per UTF-16 unit,
+/// posted (so the WndProc pairs surrogates itself), then a fence.
+/// Enter and Backspace are NOT text here - use `key` for those, as
+/// the OS delivers them as WM_KEYDOWN first.
+pub fn type_text(h: HWND, text: &str) {
+    for unit in text.encode_utf16() {
+        post(h, WM_CHAR, unit as usize, 1);
+    }
     fence(h);
 }
 
