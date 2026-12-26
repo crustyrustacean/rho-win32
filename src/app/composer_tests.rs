@@ -409,7 +409,6 @@ fn the_fake_turn_lands_in_visible_text() {
         crate::app::handle_line(&mut app, line);
     }
     let shown = crate::app::visible_text(&app);
-    eprintln!("TURN SHOWN:\n{shown}");
     assert!(shown.contains("Let me look."), "reasoning");
     assert!(shown.contains("The function is empty."), "answer");
     assert!(!app.busy, "the turn ended");

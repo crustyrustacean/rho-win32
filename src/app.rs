@@ -1118,6 +1118,24 @@ pub fn handle_closed(s: &mut AppState) -> Effects {
 }
 
 impl AppState {
+    /// A click on the window's body: `in_composer` says whether it
+    /// landed in the composer box (the floor's hit test, from the rect
+    /// it drew). Inside gives the composer the keyboard; outside takes
+    /// it away - unless a panel is up, which owns the keyboard while it
+    /// is. One repaint if the focus moved.
+    pub fn handle_body_click(&mut self, in_composer: bool) -> Effects {
+        if self.open_modal != agent::ModalId::None {
+            return Effects::none();
+        }
+        let was = self.composer.focused;
+        self.composer.focused = in_composer;
+        if was == self.composer.focused {
+            Effects::none()
+        } else {
+            Effects::one(Effect::Repaint)
+        }
+    }
+
     /// Text the user typed or pasted, into the composer - which
     /// ignores it when it does not have the keyboard (a modal or the
     /// approval redirect box is up). One repaint for the batch.

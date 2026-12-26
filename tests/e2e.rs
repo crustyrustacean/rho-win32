@@ -31,6 +31,42 @@ use support::win;
 /// first, and says so.
 #[test]
 #[ignore = "launches the window; the gate runs it with --ignored"]
+fn a_click_in_the_composer_focuses_it_and_a_click_on_the_body_blurs_it() {
+    support::run(
+        "composer: a click on the body blurs the box, a click in the box focuses it again",
+        || {
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            app.wait_text("@composer Type a message")?;
+            let Some((x, y, w, h)) = app.composer_rect() else {
+                panic!("the composer box has a rect after a paint");
+            };
+            // The body: the transcript, well above the box.
+            app.click(x + w / 2, y - 40);
+            app.sync();
+            app.wait_text(
+                "@composer 
+",
+            )?;
+            // The box: its middle.
+            app.click(x + w / 2, y + h / 2);
+            app.sync();
+            app.wait_text("@composer Type a message")?;
+            // And the keyboard is the composer's: a key lands in it.
+            app.type_text("hi");
+            app.sync();
+            let shown = app.visible_text();
+            assert!(
+                shown.contains("@composer hi"),
+                "typed after the click: {shown:?}"
+            );
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
 fn the_data_panels_open_from_the_menu_and_show_what_rho_replied() {
     support::run(
         "panels: each roster panel opens from its menu command and shows the reply, parsed",

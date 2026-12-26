@@ -394,6 +394,11 @@ impl App {
         win::query_modal_rect(self.hwnd, i)
     }
 
+    /// The composer box's drawn rect, in physical pixels: `(x, y, w, h)`.
+    pub fn composer_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        win::query_composer_rect(self.hwnd)
+    }
+
     /// How many rows the open modal has, as drawn. Zero with none open.
     pub fn modal_row_count(&self) -> usize {
         win::query_modal_rect(self.hwnd, usize::MAX)

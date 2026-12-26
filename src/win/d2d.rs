@@ -136,6 +136,19 @@ fn band(frame_width: f32, top: f32, bottom: f32) -> D2D_RECT_F {
     }
 }
 
+/// Where the composer box is drawn for a frame of this size, in DIPs:
+/// inside its band, inset by the margin and the composer's own pad.
+/// One function, so the draw and the click test cannot disagree.
+fn composer_box(frame_width: f32, frame_height: f32) -> D2D_RECT_F {
+    let composer_top = frame_height - STATUS_HEIGHT - COMPOSER_HEIGHT;
+    D2D_RECT_F {
+        left: MARGIN,
+        top: composer_top + COMPOSER_PAD,
+        right: frame_width - MARGIN,
+        bottom: composer_top + COMPOSER_HEIGHT - COMPOSER_PAD,
+    }
+}
+
 fn color(c: Rgba) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: c.0 as f32 / 255.0,
@@ -263,6 +276,9 @@ pub(super) struct D2dRenderer {
     modal_text: Vec<IDWriteTextLayout>,
     modal_card: Option<D2D_RECT_F>,
     modal_rows: Vec<app::layout::Row>,
+    /// The composer box as last drawn, so a click can be asked whether
+    /// it is inside it. `None` before the first layout.
+    composer_rect: Option<D2D_RECT_F>,
     /// The transcript's total height, in DIPs.
     content_height: f32,
     /// The window's height at the last layout, in DIPs.
@@ -359,6 +375,7 @@ impl D2dRenderer {
             modal_text: Vec::new(),
             modal_card: None,
             modal_rows: Vec::new(),
+            composer_rect: None,
             content_height: 0.0,
             window_h: 0.0,
             composer_format,
@@ -463,6 +480,9 @@ impl D2dRenderer {
     /// queries against it are the upgrade surface (see the tests).
     pub(super) fn layout(&mut self, frame: &Frame, width_dip: f32, height_dip: f32) -> Result<()> {
         self.window_h = height_dip;
+        // Resolved here, with every other rect, so a click is answered
+        // from the same geometry the next paint will draw.
+        self.composer_rect = Some(composer_box(width_dip, height_dip));
         let text_w = (width_dip - 2.0 * MARGIN).max(0.0);
         // SAFETY: plain DWrite calls; factories and formats are live.
         unsafe {
@@ -967,12 +987,7 @@ impl D2dRenderer {
             // Chrome, like the strips: outside every clip.
             let composer_band = band(frame_width, composer_top, frame_height - STATUS_HEIGHT);
             target.rt.FillRectangle(&composer_band, &target.body);
-            let box_rect = D2D_RECT_F {
-                left: MARGIN,
-                top: composer_top + COMPOSER_PAD,
-                right: frame_width - MARGIN,
-                bottom: composer_top + COMPOSER_HEIGHT - COMPOSER_PAD,
-            };
+            let box_rect = composer_box(frame_width, frame_height);
             target.fill.SetColor(&color(frame.palette.edge));
             target.rt.DrawRectangle(&box_rect, &target.fill, 1.0, None);
             if let Some(layout) = &taken.composer_layout {
@@ -1112,10 +1127,39 @@ impl D2dRenderer {
         }
     }
 
+    /// The composer box as last laid out, in DIPs; `None` before a
+    /// layout.
+    pub(super) fn composer_rect(&self) -> Option<D2D_RECT_F> {
+        self.composer_rect
+    }
+
+    /// Is `at` (DIPs, client coordinates) inside the composer box that
+    /// was drawn? The floor asks, the app decides what "focus" means.
+    pub(super) fn composer_click(&self, at: app::Point) -> bool {
+        let Some(b) = self.composer_rect else {
+            return false;
+        };
+        at.x >= b.left && at.x < b.right && at.y >= b.top && at.y < b.bottom
+    }
+
     /// The drawn rect of the open modal's row `i`, in PHYSICAL pixels:
     /// the row's DIPs scaled by the renderer's DPI. None with no modal
     /// or no such row. For the harness, so a click lands where the row
     /// was drawn; nothing in the app reads it.
+    /// The composer box as laid out, in PHYSICAL pixels: `(x, y, w, h)`.
+    pub(super) fn composer_rect_px(&self, hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
+        let r = self.composer_rect()?;
+        let (dx, dy) = self.dpi(hwnd);
+        let sx = dx / 96.0;
+        let sy = dy / 96.0;
+        Some((
+            (r.left * sx).round() as i32,
+            (r.top * sy).round() as i32,
+            ((r.right - r.left) * sx).round() as i32,
+            ((r.bottom - r.top) * sy).round() as i32,
+        ))
+    }
+
     pub(super) fn modal_row_rect_px(&self, hwnd: HWND, i: usize) -> Option<(i32, i32, i32, i32)> {
         // usize::MAX asks for the row COUNT, as a 1x1 rect at the origin.
         if i == usize::MAX {
@@ -1557,6 +1601,39 @@ mod transcript_tests {
         let f = frame_with(vec![]);
         r.layout(&f, 400.0, 600.0).expect("layout");
         assert_eq!(r.modal_click(at(close)), None, "no modal, no click");
+    }
+
+    /// The composer box knows where it was drawn: a click inside it is
+    /// the composer's (the app focuses it), a click anywhere else is
+    /// not. The renderer answers "in or out" from the rect it drew;
+    /// which is what it does for a modal's rows.
+    #[test]
+    fn a_click_inside_the_composer_box_is_the_composers_and_outside_is_not() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let f = frame_with(vec![]);
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        let b = r.composer_rect().expect("the box was drawn");
+        assert!(b.bottom > b.top && b.right > b.left, "{b:?}");
+        let inside = app::Point {
+            x: (b.left + b.right) / 2.0,
+            y: (b.top + b.bottom) / 2.0,
+        };
+        assert!(r.composer_click(inside), "the middle of the box");
+        // Above the box (the transcript), below it (the status strip),
+        // and far outside: not the composer's.
+        for p in [
+            app::Point {
+                x: inside.x,
+                y: b.top - 1.0,
+            },
+            app::Point {
+                x: inside.x,
+                y: b.bottom + 1.0,
+            },
+            app::Point { x: -50.0, y: -50.0 },
+        ] {
+            assert!(!r.composer_click(p), "{p:?} is outside the box {b:?}");
+        }
     }
 
     /// The card bounds the click, not just the rows: with a row rect

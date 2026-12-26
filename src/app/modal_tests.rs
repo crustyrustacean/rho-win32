@@ -520,3 +520,27 @@ fn visible_text_names_the_selected_row() {
         matches!(&rows[n], crate::app::layout::Row::Button { label, .. } if label == "Compact")
     );
 }
+
+/// A click in the composer box gives it the keyboard; a click on the
+/// body takes it away. A panel owns the keyboard while it is up, so a
+/// click gives nothing then - the scrim's click is the panel's.
+#[test]
+fn a_click_in_the_composer_focuses_it_and_a_click_on_the_body_blurs_it() {
+    let mut app = AppState::default();
+    app.composer.blur();
+    app.handle_body_click(true);
+    assert!(app.composer.focused, "inside the box: focused");
+    app.handle_body_click(false);
+    assert!(!app.composer.focused, "outside the box: blurred");
+
+    // A panel is up: the click is not the composer's, either way.
+    app.open_panel(ModalId::Help);
+    app.composer.blur();
+    app.handle_body_click(true);
+    assert!(!app.composer.focused, "a panel keeps the keyboard");
+    app.handle_body_click(false);
+    assert!(
+        !app.composer.focused,
+        "and a body click does not reach it either"
+    );
+}

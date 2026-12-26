@@ -80,6 +80,8 @@ pub(super) const MSG_QUERY_TEXT: u32 = WM_APP + 100;
 /// `wparam`?". Answered through the title as "x,y,w,h" in PHYSICAL
 /// pixels (the renderer's DIPs at its DPI), or "none".
 pub(super) const MSG_QUERY_MODAL_RECT: u32 = WM_APP + 101;
+/// "Where is the composer box?" - the harness clicks it.
+pub(super) const MSG_QUERY_COMPOSER_RECT: u32 = WM_APP + 104;
 
 /// The harness's fence. `SendMessage(WM_NULL)` is NOT a fence: a sent
 /// message is dispatched at the target's next queue poll, BEFORE the
@@ -262,6 +264,17 @@ unsafe fn dispatch(
             let i = wparam.0;
             let answer = bundle(hwnd)
                 .with_bundle(|b| b.renderer.modal_row_rect_px(hwnd, i))
+                .flatten()
+                .map(|(x, y, w, h)| format!("{x},{y},{w},{h}"))
+                .unwrap_or_else(|| "none".to_owned());
+            // SAFETY: plain Win32 call; the HSTRING lives for the call.
+            let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(answer)) };
+            bundle(hwnd).with_bundle(|b| b.title_borrowed = true);
+            Ok(LRESULT(0))
+        }
+        MSG_QUERY_COMPOSER_RECT => {
+            let answer = bundle(hwnd)
+                .with_bundle(|b| b.renderer.composer_rect_px(hwnd))
                 .flatten()
                 .map(|(x, y, w, h)| format!("{x},{y},{w},{h}"))
                 .unwrap_or_else(|| "none".to_owned());
@@ -618,10 +631,11 @@ fn dpi_at(hwnd: HWND) -> (f32, f32) {
 /// `WM_LBUTTONDOWN`: the left button went down. lParam's LOWORD/HIWORD are
 /// the client coordinates in physical pixels - signed, so a drag that
 /// starts left of the window still reports where. Converted to DIPs and
-/// asked of the renderer: which modal row, if any, is under the point -
-/// resolved to the action of the row THAT WAS DRAWN. The app decides
-/// what the action does; nothing is under the point, nothing happens.
-/// (A click on the transcript or the composer is not routed yet.)
+/// asked of the renderer, in order: which modal row, if any, is under
+/// the point - resolved to the action of the row THAT WAS DRAWN; else
+/// whether it is in the composer box, which gives the composer the
+/// keyboard (or the body takes it). The app decides what either means;
+/// with a panel open, its scrim is the whole answer.
 fn on_lbutton_down(hwnd: HWND, lparam: LPARAM) {
     let x = lparam.0 as u16 as i16 as i32;
     let y = (lparam.0 >> 16) as u16 as i16 as i32;
@@ -629,8 +643,10 @@ fn on_lbutton_down(hwnd: HWND, lparam: LPARAM) {
     let at = px_to_dip(x, y, dpi);
     let effects = bundle(hwnd)
         .with_bundle(|b| {
-            let action = b.renderer.modal_click(at)?;
-            Some(app::handle_action(&mut b.state, action))
+            if let Some(action) = b.renderer.modal_click(at) {
+                return Some(app::handle_action(&mut b.state, action));
+            }
+            Some(b.state.handle_body_click(b.renderer.composer_click(at)))
         })
         .flatten();
     if let Some(effects) = effects {
