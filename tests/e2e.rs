@@ -108,3 +108,27 @@ fn the_footer_reports_the_model_and_provider_once_connected() {
         },
     );
 }
+
+#[test]
+#[ignore]
+fn the_scroll_is_reported_from_geometry_and_the_wheel_does_not_disturb_a_short_transcript() {
+    support::run(
+        "scroll: geometry reaches the app; a wheel over a short transcript is a no-op",
+        || {
+            let mut app = App::launch(&[])?;
+            app.wait_title("Connected")?;
+            // Once laid out, the scroll is a number, not "following".
+            app.wait_text("@scroll 0")?;
+            app.wheel(3);
+            app.wheel(-3);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let shown = app.visible_text();
+            assert!(
+                shown.contains("@scroll 0\n") || shown.ends_with("@scroll 0"),
+                "a short transcript cannot scroll: {shown:?}"
+            );
+            app.close()?;
+            Ok(())
+        },
+    );
+}

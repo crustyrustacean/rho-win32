@@ -113,6 +113,8 @@ pub(super) struct Frame {
     transcript: Vec<BlockFrame>,
     /// The transcript's palette, resolved for the theme.
     palette: app::layout::Palette,
+    /// How far the transcript is scrolled up, in DIPs (0 = the top).
+    scroll_offset: f32,
 }
 
 /// One block of the transcript as the floor draws it: a frame, then rows.
@@ -131,6 +133,7 @@ impl Frame {
             theme,
             transcript: Vec::new(),
             palette: *app::layout::palette_for(&theme),
+            scroll_offset: 0.0,
         }
     }
 }
@@ -149,6 +152,7 @@ pub(super) fn frame(state: &app::AppState) -> Frame {
             .map(|(frame, rows)| BlockFrame { frame, rows })
             .collect(),
         palette: *app::layout::palette_for(&state.theme),
+        scroll_offset: state.scroll.resolved(),
     }
 }
 
@@ -184,6 +188,8 @@ pub(super) struct D2dRenderer {
     flat: Vec<FlatRow>,
     /// The transcript's total height, in DIPs.
     content_height: f32,
+    /// The window's height at the last layout, in DIPs.
+    window_h: f32,
 }
 
 /// One row of the transcript, flattened for drawing.
@@ -254,6 +260,7 @@ impl D2dRenderer {
             frame_rects: Vec::new(),
             flat: Vec::new(),
             content_height: 0.0,
+            window_h: 0.0,
         })
     }
 
@@ -353,7 +360,8 @@ impl D2dRenderer {
     /// Lays out the frame's text. Device-independent: runs before any
     /// target exists and survives its loss. Retained until the next call;
     /// queries against it are the upgrade surface (see the tests).
-    pub(super) fn layout(&mut self, frame: &Frame, width_dip: f32, _height_dip: f32) -> Result<()> {
+    pub(super) fn layout(&mut self, frame: &Frame, width_dip: f32, height_dip: f32) -> Result<()> {
+        self.window_h = height_dip;
         let text_w = (width_dip - 2.0 * MARGIN).max(0.0);
         // SAFETY: plain DWrite calls; factories and formats are live.
         unsafe {
@@ -610,7 +618,7 @@ impl D2dRenderer {
                 .rt
                 .PushAxisAlignedClip(&body, D2D1_ANTIALIAS_MODE_ALIASED);
             let m = app::layout::Metrics::default();
-            let base_y = HEADER_HEIGHT + MARGIN;
+            let base_y = HEADER_HEIGHT + MARGIN - frame.scroll_offset;
             for fr in &self.frame_rects {
                 let fill = frame.palette.frame(fr.fill);
                 if fill.3 > 0 {
@@ -768,10 +776,15 @@ impl D2dRenderer {
     }
 
     /// The transcript's laid-out height, in DIPs. Zero with no transcript.
-    /// The scroll step's input; nothing reads it before that.
-    #[allow(dead_code, reason = "read by the scroll step, next")]
     pub(super) fn content_height(&self) -> f32 {
         self.content_height
+    }
+
+    /// The viewport the transcript scrolls in, in DIPs, from the window
+    /// height of the last layout: the body minus the top margin and the
+    /// gap above the status strip.
+    pub(super) fn viewport_height(&self) -> f32 {
+        (self.window_h - HEADER_HEIGHT - STATUS_HEIGHT - 2.0 * MARGIN).max(0.0)
     }
 
     /// How many frame fills and rows the last layout produced.

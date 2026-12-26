@@ -32,7 +32,8 @@ use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW,
     PostQuitMessage, SetWindowLongPtrW, SetWindowTextW, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_DPICHANGED, WM_KEYDOWN, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
+    WM_DPICHANGED, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
+    WM_SETTINGCHANGE, WM_SIZE,
 };
 use windows::core::HSTRING;
 
@@ -190,6 +191,10 @@ unsafe fn dispatch(
             on_key(hwnd, wparam, lparam);
             Ok(LRESULT(0))
         }
+        WM_MOUSEWHEEL => {
+            on_wheel(hwnd, wparam);
+            Ok(LRESULT(0))
+        }
         WM_SETTINGCHANGE => {
             on_setting_change(hwnd, lparam);
             // Must always reach the default procedure: every window in the
@@ -255,6 +260,13 @@ fn on_paint(hwnd: HWND) -> windows::core::Result<LRESULT> {
             paint::draw(&mut b.renderer, hwnd, &frame)
         });
         drawn.unwrap_or(Ok(()))?;
+        // The geometry the layout found goes back to the app, in a borrow
+        // of its own - never inside the bundle's ([PAIN] #58). It clamps
+        // the scroll; a moved offset asks for the repaint that shows it.
+        let (content_h, viewport_h) = bundle(hwnd)
+            .with_bundle(|b| (b.renderer.content_height(), b.renderer.viewport_height()))
+            .unwrap_or((0.0, 0.0));
+        decide(hwnd, |s| app::handle_layout(s, content_h, viewport_h));
     } else {
         // No bundle yet (before WM_NCCREATE parked one, or after
         // WM_NCDESTROY freed it). The region must still be VALIDATED, or
@@ -279,6 +291,18 @@ fn on_size(hwnd: HWND, lparam: LPARAM) -> windows::core::Result<LRESULT> {
             .unwrap_or(Ok(()))?;
     }
     Ok(LRESULT(0))
+}
+
+/// `WM_MOUSEWHEEL`: the wheel over the window. wParam's HIWORD is the
+/// distance in notches of WHEEL_DELTA (120), as a signed value; positive
+/// is "away from the user", which by convention shows OLDER rows (scrolls
+/// up). Converted to DIPs - three lines per notch, at the body's font -
+/// and handed to the app, which owns the scroll.
+fn on_wheel(hwnd: HWND, wparam: WPARAM) {
+    let raw = (wparam.0 >> 16) as u16 as i16;
+    let notches = f32::from(raw) / 120.0;
+    let dip = notches * 3.0 * 14.0;
+    decide(hwnd, |s| app::handle_wheel(s, dip));
 }
 
 /// `WM_DPICHANGED`: the window moved to a monitor with a different scale.

@@ -511,9 +511,25 @@ impl Scroll {
         self.clamp(content_h, viewport_h);
     }
 
-    /// The transcript's top edge relative to the viewport's top.
+    /// Has the offset been resolved against real geometry? The default's
+    /// is a sentinel, not a position.
+    pub fn is_resolved(&self) -> bool {
+        self.offset != f32::MAX
+    }
+
+    /// The transcript's top edge relative to the viewport's top. While
+    /// unresolved, the top.
     pub fn top(&self) -> f32 {
-        -self.offset
+        if self.is_resolved() {
+            -self.offset
+        } else {
+            0.0
+        }
+    }
+
+    /// The offset as a position, for the frame: 0 while unresolved.
+    pub fn resolved(&self) -> f32 {
+        if self.is_resolved() { self.offset } else { 0.0 }
     }
 
     /// Is the bottom of the transcript in view?

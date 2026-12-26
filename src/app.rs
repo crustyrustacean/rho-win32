@@ -300,6 +300,12 @@ pub struct AppState {
     pub branch_name_input: String,
     /// Which modal panel is open, if any.
     pub open_modal: agent::ModalId,
+    /// The transcript's scroll, and the two heights it needs: the laid-out
+    /// transcript and the viewport. The floor reports them from its last
+    /// layout; the app never measures anything.
+    pub scroll: layout::Scroll,
+    pub scroll_content_h: f32,
+    pub scroll_viewport_h: f32,
     /// In-flight redirect-message drafts, by transcript block index. A
     /// repaint keeps what the user typed into an approval's redirect box.
     pub redirect_texts: std::collections::HashMap<usize, String>,
@@ -332,6 +338,9 @@ impl Default for AppState {
             branch_selected: None,
             branch_name_input: String::new(),
             open_modal: agent::ModalId::None,
+            scroll: layout::Scroll::default(),
+            scroll_content_h: 0.0,
+            scroll_viewport_h: 0.0,
             redirect_texts: std::collections::HashMap::new(),
             transcript: store::Transcript::default(),
             next_id: 0,
@@ -512,6 +521,17 @@ pub fn visible_text(s: &AppState) -> String {
     let mut lines = vec![title_text(s), header_text(s)];
     lines.extend(transcript_lines(s));
     lines.extend(status_text(s));
+    // The scroll, as the app's own account of it: the harness cannot
+    // read a position off pixels, and this is what the frame was built
+    // from. "following" is the default state, before any geometry.
+    lines.push(match s.scroll.is_resolved() {
+        true => format!(
+            "@scroll {}{}",
+            s.scroll.offset as u32,
+            if s.scroll.stuck { " stuck" } else { "" }
+        ),
+        false => "@scroll following".to_owned(),
+    });
     lines.join(
         "
 ",
@@ -571,6 +591,36 @@ pub struct KeyEvent {
     pub key: Key,
     pub modifiers: Modifiers,
     pub repeat: bool,
+}
+
+/// The floor has laid the transcript out: it is `content_h` tall in a
+/// `viewport_h` tall window. The app clamps the scroll to the new
+/// geometry - which is also how growth follows the bottom and how a
+/// resize resumes following - and repaints if the offset moved.
+pub fn handle_layout(s: &mut AppState, content_h: f32, viewport_h: f32) -> Effects {
+    // The sentinel means "following", not a position: the first layout
+    // resolves it, and that is not a move.
+    let before = if s.scroll.is_resolved() {
+        Some(s.scroll.offset)
+    } else {
+        None
+    };
+    s.scroll_content_h = content_h;
+    s.scroll_viewport_h = viewport_h;
+    s.scroll.grew(0.0, content_h, viewport_h);
+    match before {
+        Some(before) if before != s.scroll.offset => Effects::one(Effect::Repaint),
+        _ => Effects::none(),
+    }
+}
+
+/// A wheel notch over the transcript. `delta` is in DIPs, positive
+/// toward older rows (the sign Win32 reports, converted). The app only
+/// moves the scroll; the floor repaints.
+pub fn handle_wheel(s: &mut AppState, delta: f32) -> Effects {
+    let (content, viewport) = (s.scroll_content_h, s.scroll_viewport_h);
+    s.scroll.wheel(delta, content, viewport);
+    Effects::one(Effect::Repaint)
 }
 
 /// A key press. Nothing in the scaffold reads keys.
@@ -718,7 +768,8 @@ mod tests {
             "hello
 hi there
 ✓ compacted
-Session statistics unavailable",
+Session statistics unavailable
+@scroll following",
             "{text}"
         );
     }
@@ -777,6 +828,48 @@ Session statistics unavailable",
             vec!["Session statistics unavailable".to_owned()],
             "{blank:?}"
         );
+    }
+
+    #[test]
+    fn a_wheel_notch_moves_the_scroll_and_asks_for_a_repaint() {
+        let mut s = AppState {
+            scroll_content_h: 1000.0,
+            scroll_viewport_h: 300.0,
+            ..AppState::default()
+        };
+        assert!(
+            s.scroll.at_bottom(1000.0, 300.0),
+            "following: at the bottom"
+        );
+        let e = handle_wheel(&mut s, 120.0);
+        assert!(e.requests_repaint(), "{e:?}");
+        assert_eq!(s.scroll.offset, 580.0);
+        assert!(s.scroll.stuck);
+    }
+
+    #[test]
+    fn layout_heights_clamp_the_scroll_and_growth_follows_the_bottom() {
+        let mut s = AppState::default();
+        // Short transcript: nothing to scroll.
+        let e = handle_layout(&mut s, 100.0, 300.0);
+        assert!(e.is_empty(), "{e:?}: no repaint for a no-op");
+        assert_eq!(s.scroll.offset, 0.0);
+        // It grows past the viewport: the offset follows to the bottom,
+        // and one repaint is asked for.
+        let e = handle_layout(&mut s, 1000.0, 300.0);
+        assert!(e.requests_repaint(), "{e:?}");
+        assert_eq!(s.scroll.offset, 700.0);
+        // Scrolled up, then more arrives: the offset holds, no repaint.
+        handle_wheel(&mut s, 400.0);
+        assert_eq!(s.scroll.offset, 300.0);
+        assert!(handle_layout(&mut s, 1300.0, 300.0).is_empty());
+        assert_eq!(
+            s.scroll.offset, 300.0,
+            "stuck: growth does not move the view"
+        );
+        // The window grows to fit it all: following resumes.
+        handle_layout(&mut s, 300.0, 300.0);
+        assert!(!s.scroll.stuck);
     }
 
     #[test]

@@ -359,6 +359,15 @@ impl App {
         })
     }
 
+    /// `notches` of the mouse wheel over the window. Positive is away
+    /// from the user, which the app reads as "toward older rows".
+    pub fn wheel(&self, notches: i16) {
+        const WM_MOUSEWHEEL: u32 = 0x020A;
+        let w = ((notches as i32) * 120) << 16;
+        win::post(self.hwnd(), WM_MOUSEWHEEL, w as usize, 0);
+        self.sync();
+    }
+
     /// A menu command by id - the ids `id_of` mints from `app::MENUS`.
     pub fn command(&self, id: u32) {
         win::command(self.hwnd, id);
