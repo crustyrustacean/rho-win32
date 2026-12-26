@@ -11,8 +11,9 @@
 //! half (streaming, tool calls, approvals) lands on top of the same door.
 #![forbid(unsafe_code)]
 
-use super::block::ChatBlock;
+use super::block::{ApprovalResolution, ChatBlock, ToolStatus};
 use super::rpc::{RequestKind, RhoEvent};
+use super::usage::format_secs;
 use super::usage::{Expenditure, tokens};
 use super::{AppState, Effect, Effects};
 use serde_json::Value;
@@ -205,9 +206,155 @@ impl AppState {
                 RequestKind::GetSessionStats => self.stats_failed(&error),
                 _ => Effects::none(),
             },
-            // The transcript half lands next: streaming, tools, approvals.
-            _ => Effects::none(),
+            // -- The agent stream, into the transcript --
+            RhoEvent::AgentStart => {
+                self.start_working();
+                Effects::one(Effect::Repaint)
+            }
+            RhoEvent::MessageDelta { delta } => {
+                self.transcript.append_streaming_response(&delta);
+                Effects::one(Effect::Repaint)
+            }
+            RhoEvent::ReasoningDelta { delta } => {
+                // Reasoning after a partial answer: that answer is done.
+                self.transcript.finalize_streaming_response();
+                self.transcript.append_streaming_reasoning(&delta);
+                Effects::one(Effect::Repaint)
+            }
+            RhoEvent::AgentEnd { reply, duration_ms } => {
+                self.transcript.finalize_reasoning(format_secs(duration_ms));
+                self.transcript
+                    .stamp_untimed_reasoning(format_secs(duration_ms));
+                self.transcript.finalize_streaming_response();
+                self.transcript.push_final_response_if_missing(reply);
+                self.stop_working();
+                self.refresh_stats()
+            }
+            RhoEvent::AgentError { error } => {
+                self.push_block(ChatBlock::Info(format!("⚠ {error}")));
+                self.stop_working();
+                Effects::one(Effect::Repaint)
+            }
+            RhoEvent::StateChange { state } => {
+                self.working_state = state;
+                if self.working_state == "idle" && self.busy {
+                    self.stop_working();
+                }
+                Effects::one(Effect::Repaint)
+            }
+            RhoEvent::ToolCall { name, arguments } => {
+                self.transcript.finalize_streaming_response();
+                self.transcript.push_pending_tool_call(&name, &arguments);
+                Effects::one(Effect::Repaint)
+            }
+            RhoEvent::ToolResult {
+                name,
+                is_error,
+                output,
+            } => {
+                let status = if is_error {
+                    ToolStatus::Error
+                } else {
+                    ToolStatus::Success
+                };
+                let output = if output.is_empty() {
+                    None
+                } else {
+                    Some(output)
+                };
+                self.transcript.finalize_tool_call(&name, status, output);
+                Effects::one(Effect::Repaint)
+            }
+            RhoEvent::ToolDenied { name } => {
+                self.transcript.finalize_tool_call(
+                    &name,
+                    ToolStatus::Denied,
+                    Some("denied by approval gate".into()),
+                );
+                Effects::one(Effect::Repaint)
+            }
+            RhoEvent::ApprovalRequest {
+                tool,
+                arguments,
+                risk,
+            } => {
+                self.transcript.push_approval(&tool, &arguments, &risk);
+                Effects::one(Effect::Repaint)
+            }
+            RhoEvent::UnknownMethod { .. } => Effects::none(),
         }
+    }
+
+    fn start_working(&mut self) {
+        self.busy = true;
+        self.working_start = Some(std::time::Instant::now());
+        self.working_state.clear();
+    }
+
+    fn stop_working(&mut self) {
+        self.busy = false;
+        self.working_start = None;
+        self.steer_count = 0;
+    }
+
+    /// Seconds the current turn has been running, for the badge.
+    pub fn working_elapsed(&self) -> Option<f64> {
+        self.working_start.map(|s| s.elapsed().as_secs_f64())
+    }
+
+    /// Answer an approval prompt by transcript index. A blank redirect
+    /// message is a plain deny. The block is resolved AND rho is told.
+    pub fn resolve_approval(
+        &mut self,
+        index: usize,
+        approved: bool,
+        message: Option<String>,
+    ) -> Effects {
+        // trim, not is_empty: a whitespace-only redirect would reach rho
+        // as a "redirect" that says nothing.
+        let msg = message
+            .map(|m| m.trim().to_owned())
+            .filter(|m| !m.is_empty());
+        let resolution = match (approved, &msg) {
+            (true, _) => ApprovalResolution::Approved,
+            (false, Some(m)) => ApprovalResolution::Redirected(m.clone()),
+            (false, None) => ApprovalResolution::Denied,
+        };
+        self.transcript.resolve_approval(index, resolution);
+        Effects::one(self.send(RequestKind::ApprovalResponse {
+            approved,
+            message: msg,
+        }))
+    }
+
+    /// The user hit Enter. While busy this is a steer: queued for the
+    /// running turn rather than starting one.
+    pub fn submit_message(&mut self, text: &str) -> Effects {
+        if text.trim().is_empty() {
+            return Effects::none();
+        }
+        let steer = self.busy;
+        self.transcript.push(if steer {
+            ChatBlock::Steer(text.to_owned())
+        } else {
+            ChatBlock::User(text.to_owned())
+        });
+        if steer {
+            self.steer_count += 1;
+            self.working_state = "steered".into();
+        }
+        Effects::one(self.send(RequestKind::Prompt {
+            message: text.to_owned(),
+            steer,
+        }))
+    }
+
+    /// Stop the running turn.
+    pub fn abort(&mut self) -> Effects {
+        if self.busy {
+            self.working_state = "aborting".into();
+        }
+        Effects::one(self.send(RequestKind::Abort))
     }
 
     /// An answer to one of our requests, routed by the kind that asked.

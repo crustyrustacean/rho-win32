@@ -37,6 +37,9 @@ pub mod usage;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod model_tests;
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod stream_tests;
+#[cfg(test)]
 // Spec tests unwrap and expect: that is what tests are for.
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod usage_tests;
@@ -264,6 +267,15 @@ pub struct AppState {
     /// The models `listModels` returned, as (id, provider), sorted by
     /// provider then id.
     pub models: Vec<(String, String)>,
+    /// Whether the agent is running a turn.
+    pub busy: bool,
+    /// rho's last `state/change`, for the working badge ("running",
+    /// "steered", "aborting").
+    pub working_state: String,
+    /// Steering messages sent during the current turn.
+    pub steer_count: u32,
+    /// When the current turn started, for the elapsed badge.
+    pub working_start: Option<std::time::Instant>,
     /// The transcript: the chat's blocks.
     pub transcript: store::Transcript,
     /// The next request id. Ids are never reused within a session.
@@ -283,6 +295,10 @@ impl Default for AppState {
             current_provider: String::new(),
             current_cwd: String::new(),
             models: Vec::new(),
+            busy: false,
+            working_state: String::new(),
+            steer_count: 0,
+            working_start: None,
             transcript: store::Transcript::default(),
             next_id: 0,
         }

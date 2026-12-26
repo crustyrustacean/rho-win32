@@ -18,6 +18,9 @@ use super::block::{ApprovalResolution, ChatBlock, ToolStatus};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Transcript {
     blocks: Vec<ChatBlock>,
+    /// A reasoning block finalized by the ANSWER starting, before rho
+    /// reported the turn's duration: it gets its time at agent/end.
+    untimed_reasoning: Option<usize>,
 }
 
 impl Transcript {
@@ -67,7 +70,17 @@ impl Transcript {
         });
     }
 
+    /// A response delta continues the live response, or starts one. A
+    /// live REASONING block ends here (with no time: rho reports the
+    /// turn's duration only at agent/end) - rho-egui left it streaming
+    /// forever in the reasoning-then-answer case.
     pub fn append_streaming_response(&mut self, delta: &str) {
+        if matches!(
+            self.blocks.last(),
+            Some(ChatBlock::ReasoningStreaming { .. })
+        ) {
+            self.finalize_reasoning(String::new());
+        }
         match self.blocks.last_mut() {
             Some(ChatBlock::ResponseStreaming(text)) => text.push_str(delta),
             _ => self
@@ -93,6 +106,60 @@ impl Transcript {
                 other => other,
             };
             self.blocks.push(done);
+        }
+    }
+
+    /// A reasoning delta continues the live reasoning block, or starts one.
+    pub fn append_streaming_reasoning(&mut self, delta: &str) {
+        match self.blocks.last_mut() {
+            Some(ChatBlock::ReasoningStreaming { text }) => text.push_str(delta),
+            _ => self.blocks.push(ChatBlock::ReasoningStreaming {
+                text: delta.to_owned(),
+            }),
+        }
+    }
+
+    /// The live reasoning block becomes a completed one, with its time.
+    /// The same owned pop/match/push as `finalize_streaming_response`.
+    pub fn finalize_reasoning(&mut self, elapsed_secs: String) {
+        if let Some(last) = self.blocks.pop() {
+            let done = match last {
+                ChatBlock::ReasoningStreaming { text } => {
+                    if elapsed_secs.is_empty() {
+                        self.untimed_reasoning = Some(self.blocks.len());
+                    } else {
+                        self.untimed_reasoning = None;
+                    }
+                    ChatBlock::Reasoning { text, elapsed_secs }
+                }
+                other => other,
+            };
+            self.blocks.push(done);
+        }
+    }
+
+    /// agent/end: give the turn's duration to a reasoning block that was
+    /// finalized before the duration was known.
+    pub fn stamp_untimed_reasoning(&mut self, elapsed_secs: String) {
+        if let Some(i) = self.untimed_reasoning.take()
+            && let Some(ChatBlock::Reasoning {
+                elapsed_secs: e, ..
+            }) = self.blocks.get_mut(i)
+        {
+            *e = elapsed_secs;
+        }
+    }
+
+    /// `agent/end`'s reply, if the stream did not already produce one.
+    pub fn push_final_response_if_missing(&mut self, reply: String) {
+        if reply.is_empty() {
+            return;
+        }
+        if !matches!(self.blocks.last(), Some(ChatBlock::Response { .. })) {
+            self.blocks.push(ChatBlock::Response {
+                text: reply,
+                expanded: true,
+            });
         }
     }
 
@@ -202,6 +269,29 @@ mod tests {
         t.finalize_streaming_response();
         assert!(
             matches!(t.blocks().last(), Some(ChatBlock::Response { text, expanded: true }) if text == "hello")
+        );
+    }
+
+    /// A reasoning block the answer cut short gets the turn's time
+    /// when agent/end reports it.
+    #[test]
+    fn an_untimed_reasoning_block_is_stamped_at_agent_end() {
+        let mut t = Transcript::default();
+        t.append_streaming_reasoning("think");
+        t.append_streaming_response("answer");
+        assert!(
+            matches!(&t.blocks()[0], ChatBlock::Reasoning { elapsed_secs, .. } if elapsed_secs.is_empty())
+        );
+        t.stamp_untimed_reasoning("3.2s".into());
+        assert!(
+            matches!(&t.blocks()[0], ChatBlock::Reasoning { elapsed_secs, .. } if elapsed_secs == "3.2s"),
+            "{:?}",
+            t.blocks()
+        );
+        // Stamped once: a second call does nothing.
+        t.stamp_untimed_reasoning("9.9s".into());
+        assert!(
+            matches!(&t.blocks()[0], ChatBlock::Reasoning { elapsed_secs, .. } if elapsed_secs == "3.2s")
         );
     }
 

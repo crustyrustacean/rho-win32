@@ -7,6 +7,11 @@
 
 use serde_json::Value;
 
+/// Milliseconds as seconds with one decimal: the reasoning block's time.
+pub fn format_secs(ms: u64) -> String {
+    format!("{:.1}s", ms as f64 / 1000.0)
+}
+
 /// A token count for the footer: plain below a thousand, `k` above.
 pub fn tokens(n: u64) -> String {
     if n < 1000 {
