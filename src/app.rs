@@ -26,7 +26,9 @@
 
 // The sub-modules of the app: each is pure like this file, and each has
 // its own tests. `rpc.rs` is the protocol; the chat modules follow.
+pub mod block;
 pub mod rpc;
+pub mod store;
 
 /// The app's name, from `Cargo.toml` at compile time.
 pub const APP_NAME: &str = env!("CARGO_PKG_NAME");
