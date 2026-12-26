@@ -27,6 +27,7 @@
 // The sub-modules of the app: each is pure like this file, and each has
 // its own tests. `rpc.rs` is the protocol; the chat modules follow.
 pub mod block;
+pub mod history;
 pub mod rpc;
 pub mod store;
 pub mod usage;
