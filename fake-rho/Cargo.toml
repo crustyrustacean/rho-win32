@@ -1,0 +1,24 @@
+[package]
+name = "fake-rho"
+version = "0.1.0"
+edition = "2024"
+description = "A scripted rho, for rho-win32's e2e: reads JSON-RPC on stdin, replays a deterministic stream."
+publish = false
+
+[dependencies]
+serde_json = "1"
+
+[dev-dependencies]
+# The fake is proven against the real parser, so the two cannot drift.
+rho-win32 = { path = ".." }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# The house lint set (rho-win32's Cargo.toml), not a stricter one: the
+# fake is held to the same conventions as the floor, no more.
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+panic_in_result_fn = "deny"
+unwrap_used = "warn"
+expect_used = "warn"

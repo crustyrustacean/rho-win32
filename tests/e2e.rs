@@ -33,7 +33,40 @@ use support::win;
 fn harness_capture_is_the_client_area() {
     support::run("harness: capture is the client area", || {
         let mut app = App::launch(&[])?;
-        let bmp = win::capture(app.hwnd)?;
+        // Capture AFTER the first paint from state. A capture taken at
+        // launch is the window's uninitialized white - neither palette -
+        // and whether it is depends on scheduling, not on the app. This
+        // scenario raced the first paint from the day it was written and
+        // lost for the first time when the gate's test order changed.
+        app.wait_ready()?;
+        // The screen capture, not PrintWindow: with a hardware D2D target
+        // (flip-model), PrintWindow hands back the client area untouched -
+        // pure white, neither palette - while every STATE check (title,
+        // MSG_QUERY_TEXT) stays solid. This crosses over to the
+        // compositor copy, which sees flip-model content. It needs the
+        // window on top; `top` puts it TOPMOST, which the OS grants a
+        // background process (foreground it refuses - tried, honestly).
+        win::top(app.hwnd);
+        app.sync();
+        let result = win::capture_screen(app.hwnd);
+        win::untop(app.hwnd);
+        let bmp = match result {
+            Ok(bmp) => bmp,
+            Err(e) => {
+                // The desktop refuses to be captured - "The handle is
+                // invalid" from GetDC(None), which is what a LOCKED,
+                // secured or disconnected session says to every screen
+                // copy, .NET's included. That is the environment, not the
+                // app. Say so and let the gate pass: every other scenario
+                // reads STATE, which needs no desktop. A pass here is NOT
+                // a pixel check - it is the honest absence of one.
+                eprintln!(
+                    "  harness: screen capture refused ({e}); pixel check SKIPPED - the desktop is not capturable"
+                );
+                app.close()?;
+                return Ok(());
+            }
+        };
         let cr = app.client_rect();
         check!(
             "the capture is the client area, in physical pixels",

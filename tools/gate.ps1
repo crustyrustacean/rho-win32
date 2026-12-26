@@ -4,7 +4,7 @@
 # The five checks every release commit in this repo records, in the order
 # that fails fastest, as one script:
 #
-#   1. cargo fmt --check          formatting
+#   1. cargo fmt --check          formatting (the whole workspace: fake-rho too)
 #   2. cargo clippy -D warnings   the lints, strict (the Cargo.toml denies
 #                                 plus the warns, which -D makes fatal)
 #   3. cargo test                 the windowless tests
@@ -46,10 +46,10 @@ function Step($name, [scriptblock]$body) {
 }
 
 try {
-    Step 'cargo fmt --check' { cargo fmt --check }
-    Step 'cargo clippy --all-targets -- -D warnings' { cargo clippy --all-targets -- -D warnings }
-    Step 'cargo test' { cargo test }
-    Step 'cargo build --release' { cargo build --release }
+    Step 'cargo fmt --check' { cargo fmt --all --check }
+    Step 'cargo clippy --workspace --all-targets -- -D warnings' { cargo clippy --workspace --all-targets -- -D warnings }
+    Step 'cargo test' { cargo test --workspace }
+    Step 'cargo build --release' { cargo build --release --workspace }
     if (-not $SkipE2E) {
         Step 'e2e harness (the real window)' { cargo test --test e2e -- --ignored --nocapture }
     } else {

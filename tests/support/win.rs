@@ -13,8 +13,9 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID,
-    GetWindowThreadProcessId, IDCANCEL, IDNO, IDOK, IDYES, IsWindow, IsWindowVisible, PostMessageW,
-    SendMessageW, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    GetWindowThreadProcessId, HWND_TOPMOST, IDCANCEL, IDNO, IDOK, IDYES, IsWindow, IsWindowVisible,
+    PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW,
+    SetWindowPos, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_SETTEXT,
 };
 
@@ -402,6 +403,43 @@ impl Bitmap {
 /// and colours may shift by the colour profile - which a probe can
 /// measure. For the day PrintWindow stops rendering D2D content.
 #[allow(dead_code)] // rule 12's cross-check; unused until a capture lies
+/// Put the window TOPMOST for the duration of a screen capture: the
+/// compositor copy sees whatever is on top, and a background process
+/// cannot take the foreground (SetForegroundWindow refuses - honestly,
+/// and a scenario here tried). TOPMOST is granted to any process for its
+/// own window, needs no activation, and is undone by [`untop`]. A
+/// scenario that reads pixels brackets its capture with the two.
+pub fn top(h: HWND) {
+    // SAFETY: a Z-order change on a window the caller owns; no pointers.
+    unsafe {
+        let _ = SetWindowPos(
+            h,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+/// Return a window made TOPMOST by [`top`] to the normal Z order.
+pub fn untop(h: HWND) {
+    // SAFETY: as `top`; HWND_NOTOPMOST only clears the TOPMOST bit.
+    unsafe {
+        let _ = SetWindowPos(
+            h,
+            Some(windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
 pub fn capture_screen(h: HWND) -> super::app::Result<Bitmap> {
     use windows::Win32::Graphics::Gdi::{
         BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap,

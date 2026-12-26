@@ -49,3 +49,6 @@ panic_in_result_fn = "deny"          # a Result-returning fn returns its errors
 unwrap_used = "warn"                 # outside tests, an unwrap is a crash waiting
 expect_used = "warn"
 # ... but tests are allowed to unwrap: that is what tests are for.
+
+[workspace]
+members = [".", "fake-rho"]
