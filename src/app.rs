@@ -46,6 +46,9 @@ mod history_state_tests;
 mod layout_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod modal_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod model_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -306,6 +309,11 @@ pub struct AppState {
     pub branch_name_input: String,
     /// Which modal panel is open, if any.
     pub open_modal: agent::ModalId,
+    /// The model picker's filter, as typed. Cleared when the picker opens.
+    pub model_filter: String,
+    /// Context was asked for while the figures were still loading: the
+    /// stats reply opens the modal instead.
+    pub context_modal_requested: bool,
     /// The transcript's scroll, and the two heights it needs: the laid-out
     /// transcript and the viewport. The floor reports them from its last
     /// layout; the app never measures anything.
@@ -345,6 +353,8 @@ impl Default for AppState {
             branch_selected: None,
             branch_name_input: String::new(),
             open_modal: agent::ModalId::None,
+            model_filter: String::new(),
+            context_modal_requested: false,
             scroll: layout::Scroll::default(),
             scroll_content_h: 0.0,
             scroll_viewport_h: 0.0,
@@ -561,7 +571,7 @@ pub struct Point {
 }
 
 /// Which modifier keys were down at the moment of an input event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Modifiers {
     pub ctrl: bool,
     pub shift: bool,
@@ -675,6 +685,13 @@ pub fn handle_key(s: &mut AppState, event: KeyEvent) -> Effects {
     // approval redirect box owns Enter while it is open, and a modal
     // owns everything while IT is open. One gate, in one place.
     match event.key {
+        // Escape closes whatever is open, and the composer takes the
+        // keyboard back (lock_focus). With nothing open it is nobody's.
+        Escape if s.open_modal != agent::ModalId::None => {
+            s.open_modal = agent::ModalId::None;
+            s.composer.refocus();
+            Effects::one(Effect::Repaint)
+        }
         Backspace => {
             if event.modifiers.ctrl {
                 s.composer.backspace_word();
@@ -710,11 +727,37 @@ pub fn handle_key(s: &mut AppState, event: KeyEvent) -> Effects {
 pub enum Command {
     /// Close the window, which ends the message loop.
     Exit,
+    /// Model > Choose model...: lists models, opens the picker.
+    ChooseModel,
+    /// Model > Providers...: lists providers; the reply opens the modal.
+    Providers,
+    /// Session > List sessions...: lists; the reply opens the picker.
+    ListSessions,
+    /// Agent > Tools...: lists; the reply opens the inspector.
+    Tools,
+    /// Agent > Branches...: requests the roster with the manager flag.
+    Branches,
+    /// View > Context...: opens, or refreshes and opens on the reply.
+    Context,
+    /// View > Stats...: refreshes the figures and opens.
+    Stats,
+    /// View > Help: opens, sends nothing.
+    Help,
 }
 
 impl Command {
     /// Every command, for a harness that mints ids by round trip.
-    pub const ALL: &[Command] = &[Command::Exit];
+    pub const ALL: &[Command] = &[
+        Command::Exit,
+        Command::ChooseModel,
+        Command::Providers,
+        Command::ListSessions,
+        Command::Tools,
+        Command::Branches,
+        Command::Context,
+        Command::Stats,
+        Command::Help,
+    ];
 }
 
 /// A shortcut key with modifiers.
@@ -742,14 +785,74 @@ pub struct Menu {
 /// The menu bar, as data. Ids are not written here: the floor numbers the
 /// items by position across all menus, flattened in order (`command`
 /// inverts that), so adding an item is data and nothing else moves.
-pub const MENUS: &[Menu] = &[Menu {
-    name: "File",
-    items: &[MenuItem {
-        label: "Exit",
-        shortcut: None,
-        command: Command::Exit,
-    }],
-}];
+pub const MENUS: &[Menu] = &[
+    Menu {
+        name: "File",
+        items: &[MenuItem {
+            label: "Exit",
+            shortcut: None,
+            command: Command::Exit,
+        }],
+    },
+    Menu {
+        name: "Session",
+        items: &[MenuItem {
+            label: "List sessions...",
+            shortcut: None,
+            command: Command::ListSessions,
+        }],
+    },
+    Menu {
+        name: "Model",
+        items: &[
+            MenuItem {
+                label: "Choose model...",
+                shortcut: None,
+                command: Command::ChooseModel,
+            },
+            MenuItem {
+                label: "Providers...",
+                shortcut: None,
+                command: Command::Providers,
+            },
+        ],
+    },
+    Menu {
+        name: "Agent",
+        items: &[
+            MenuItem {
+                label: "Tools...",
+                shortcut: None,
+                command: Command::Tools,
+            },
+            MenuItem {
+                label: "Branches...",
+                shortcut: None,
+                command: Command::Branches,
+            },
+        ],
+    },
+    Menu {
+        name: "View",
+        items: &[
+            MenuItem {
+                label: "Context...",
+                shortcut: None,
+                command: Command::Context,
+            },
+            MenuItem {
+                label: "Stats...",
+                shortcut: None,
+                command: Command::Stats,
+            },
+            MenuItem {
+                label: "Help",
+                shortcut: None,
+                command: Command::Help,
+            },
+        ],
+    },
+];
 
 /// Every item on the bar, in id order (ids are this index plus one).
 pub fn menu_items() -> impl Iterator<Item = &'static MenuItem> {
@@ -765,8 +868,46 @@ pub fn command(id: u16) -> Option<Command> {
 
 /// A menu command or accelerator. Exit is platform work and never reaches
 /// here; nothing else is on the bar yet.
-pub fn handle_command(_s: &mut AppState, _command: Command) -> Effects {
-    Effects::none()
+/// A menu item fired. What each one does is rho-egui's menu button's
+/// behaviour: some send a request and open on the reply (the reply has
+/// the rows), some open at once. Whatever opens takes the keyboard from
+/// the composer.
+pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
+    match command {
+        Command::Exit => Effects::none(),
+        Command::ChooseModel => {
+            s.model_filter.clear();
+            s.open_modal = agent::ModalId::Models;
+            s.composer.blur();
+            Effects::one(s.send(rpc::RequestKind::ListModels))
+        }
+        Command::Providers => Effects::one(s.send(rpc::RequestKind::ListProviders)),
+        Command::ListSessions => Effects::one(s.send(rpc::RequestKind::ListSessions)),
+        Command::Tools => Effects::one(s.send(rpc::RequestKind::ListTools)),
+        Command::Branches => s.request_roster(true),
+        Command::Stats => {
+            let e = s.refresh_stats();
+            s.open_modal = agent::ModalId::Stats;
+            s.composer.blur();
+            e
+        }
+        Command::Context => {
+            // The figures in hand: open. Still loading: the reply opens it.
+            if s.usage.status == agent::StatsStatus::Loading {
+                s.context_modal_requested = true;
+                s.refresh_stats()
+            } else {
+                s.open_modal = agent::ModalId::Context;
+                s.composer.blur();
+                Effects::one(Effect::Repaint)
+            }
+        }
+        Command::Help => {
+            s.open_modal = agent::ModalId::Help;
+            s.composer.blur();
+            Effects::one(Effect::Repaint)
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
