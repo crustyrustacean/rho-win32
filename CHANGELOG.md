@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
+The first release: a native Win32 front-end for the rho coding agent - no GUI
+toolkit between this code and the OS. Direct2D draws, DirectWrite shapes, rho is
+a subprocess spoken to over JSON-RPC on its stdio, and the app layer that decides
+everything is pure Rust with no window in it.
+
 ### Added
 - A dedicated Help menu with the quick reference moved from View and a
   classic About rho dialog showing the build version.
