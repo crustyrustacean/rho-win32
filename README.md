@@ -43,6 +43,12 @@ real window. The list is the plan as much as the record.)
   `fork`, `listBranches` arrived after 0.33).
 - Rust toolchain, edition 2024, and the Windows SDK's `rc.exe` (for the
   icon; `build.rs` fails the build without it, on purpose).
+- The pre-push hook, once per clone - git only looks in `.git/hooks` by
+  default, so a fresh checkout pushes without the gate:
+
+  ```sh
+  git config core.hooksPath .githooks
+  ```
 
 ```sh
 cargo build --release
@@ -55,6 +61,10 @@ target\release\rho-win32.exe
 powershell -File tools/gate.ps1              # fmt, clippy -D warnings, test, release build, e2e
 powershell -File tools/gate.ps1 -SkipE2E     # the fast path, mid-change
 ```
+
+The same script runs from `.githooks/pre-push` on every push, once the
+hook is installed (see *Getting started*); nothing leaves the machine
+until it passes.
 
 The e2e step drives `target\release\rho-win32.exe` from outside the
 process (`tests/e2e.rs`): launch, read the title, post menu commands and

@@ -5,6 +5,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- The pre-push hook was never installed by a fresh clone - git only looks in
+  `.git/hooks`, and nothing said to point it at `.githooks`, so a new
+  checkout pushed with no gate. *Getting started* now carries the one-time
+  `git config core.hooksPath .githooks`, and *The gate* says what it buys.
+
 ## [0.2.0] - 2026-12-27
 
 The first release: a native Win32 front-end for the rho coding agent - no GUI
