@@ -873,57 +873,64 @@ pub fn handle_caret_blink(s: &mut AppState) -> Effects {
 }
 
 /// A key press. Routed by what owns the keyboard: an approval's
-/// redirect box, an open panel, else the composer.
+/// redirect box, an open panel, else the composer - in that order,
+/// one function each, so each gate is visible as a `return`.
 pub fn handle_key(s: &mut AppState, event: KeyEvent) -> Effects {
-    use Key::*;
-    // A redirect box has the keyboard: Backspace edits its draft,
-    // Shift+Enter is a newline, Enter submits (if the draft says
-    // anything) and hands the keyboard back.
     if let Some(i) = s.redirect_focus {
-        match event.key {
-            Backspace => {
-                s.caret_visible = true;
-                if let Some(d) = s.redirect_texts.get_mut(&i) {
-                    d.pop();
-                }
-                return Effects::one(Effect::Repaint);
-            }
-            Enter => {
-                if event.modifiers.shift {
-                    s.caret_visible = true;
-                    s.redirect_texts.entry(i).or_default().push('\n');
-                    return Effects::one(Effect::Repaint);
-                }
-                let has_draft = s
-                    .redirect_texts
-                    .get(&i)
-                    .map(|d| !d.trim().is_empty())
-                    .unwrap_or(false);
-                if !has_draft {
-                    return Effects::none();
-                }
-                s.redirect_focus = None;
-                s.composer.refocus();
-                let msg = s.redirect_texts.remove(&i).unwrap_or_default();
-                return s.resolve_approval(i, false, Some(msg));
-            }
-            Escape => {
-                s.redirect_focus = None;
-                s.composer.refocus();
-                return Effects::one(Effect::Repaint);
-            }
-            _ => return Effects::none(),
-        }
+        return handle_redirect_key(s, i, event);
     }
-    // The composer gates on its own focus (every method checks): the
-    // approval redirect box owns Enter while it is open, and a modal
-    // owns everything while IT is open. One gate, in one place.
-    // A panel owns the keyboard while it is open: everything below the
-    // composer's is the panel's, and the composer's gate is that this
-    // branch returns first.
     if s.open_modal != agent::ModalId::None {
         return handle_modal_key(s, event);
     }
+    handle_composer_key(s, event)
+}
+
+/// A key while an approval's redirect box has the keyboard: Backspace
+/// edits its draft, Shift+Enter is a newline, Enter submits (if the
+/// draft says anything) and hands the keyboard back, Escape leaves it.
+fn handle_redirect_key(s: &mut AppState, i: usize, event: KeyEvent) -> Effects {
+    use Key::*;
+    match event.key {
+        Backspace => {
+            s.caret_visible = true;
+            if let Some(d) = s.redirect_texts.get_mut(&i) {
+                d.pop();
+            }
+            Effects::one(Effect::Repaint)
+        }
+        Enter => {
+            if event.modifiers.shift {
+                s.caret_visible = true;
+                s.redirect_texts.entry(i).or_default().push('\n');
+                return Effects::one(Effect::Repaint);
+            }
+            let has_draft = s
+                .redirect_texts
+                .get(&i)
+                .map(|d| !d.trim().is_empty())
+                .unwrap_or(false);
+            if !has_draft {
+                return Effects::none();
+            }
+            s.redirect_focus = None;
+            s.composer.refocus();
+            let msg = s.redirect_texts.remove(&i).unwrap_or_default();
+            s.resolve_approval(i, false, Some(msg))
+        }
+        Escape => {
+            s.redirect_focus = None;
+            s.composer.refocus();
+            Effects::one(Effect::Repaint)
+        }
+        _ => Effects::none(),
+    }
+}
+
+/// A key for the composer: the editing keys move or change the draft
+/// and light the caret; Enter submits (Shift+Enter is a newline);
+/// Escape aborts a running turn.
+fn handle_composer_key(s: &mut AppState, event: KeyEvent) -> Effects {
+    use Key::*;
     match event.key {
         Backspace => {
             if event.modifiers.ctrl {
