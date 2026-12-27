@@ -37,6 +37,16 @@ All notable changes to this project are documented here. The format follows
   running against software-rasterised Direct2D (`RHO_WIN32_SOFTWARE=1`).
 - The `[PAIN]` table in the README: rows 1–55 inherited, #57 and #58 new.
 
+### Changed
+- The three biggest functions the `debtmap` pass found were split, each a
+  pure move gated end to end and proven by sabotage: `handle_response` (330
+  lines, one arm per `RequestKind`) is a router over `on_<request>` methods;
+  `handle_key` is a four-line router over `handle_redirect_key`,
+  `handle_modal_key` and `handle_composer_key`; the seven `MSG_QUERY_*`
+  arms in the WndProc go through one `answer_in_title` door. Total debt score
+  1759 → 1492 (−15%), `dispatch`'s cognitive load 78 → 40. The split
+  surfaced two porting gaps against rho-egui, filed as #8 and #9.
+
 ### Fixed
 - [PAIN] #57: a menu with no shortcuts failed at startup — an empty
   accelerator table is `E_INVALIDARG`. Now a null `HACCEL`.
