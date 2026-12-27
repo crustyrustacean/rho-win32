@@ -478,335 +478,398 @@ impl AppState {
     }
 
     /// An answer to one of our requests, routed by the kind that asked.
+    /// The table is the router; each arm's body is its own method
+    /// below, in the order of [`RequestKind`].
     pub fn handle_response(&mut self, kind: RequestKind, result: Value) -> Effects {
         match kind {
-            RequestKind::GetSessionStats => {
-                let api = result.get("apiUsage");
-                // A missing or invalid totalCost is NOT a confirmed zero.
-                if api
-                    .and_then(|v| v.get("totalCost"))
-                    .and_then(Value::as_f64)
-                    .is_none()
-                {
-                    return self.stats_failed("missing or invalid totalCost");
-                }
-                self.usage = UsageState {
-                    status: StatsStatus::Available,
-                    input: ju64(api, "totalInputTokens"),
-                    output: ju64(api, "totalOutputTokens"),
-                    cached: ju64(api, "totalCachedTokens"),
-                    expenditure: Expenditure::from_api_usage(api),
-                    ctx_used: ju64(Some(&result), "estimatedUsed"),
-                    ctx_window: ju64(Some(&result), "contextWindow"),
-                    util: ju64(Some(&result), "utilizationPercent").min(255) as u8,
-                };
-                self.stats_body = super::usage::stats_sections(&result, self.usage.expenditure);
-                // Context or Stats asked for: the reply opens the native Win32 dialog.
-                let mut effects = Effects::one(Effect::Repaint);
-                if self.context_modal_requested {
-                    self.context_modal_requested = false;
-                    effects.push(Effect::ShowTextDialog(super::layout::context_dialog(
-                        &self.stats_body,
-                    )));
-                } else if self.stats_dialog_requested {
-                    self.stats_dialog_requested = false;
-                    effects.push(Effect::ShowTextDialog(super::layout::stats_dialog(
-                        &self.stats_body,
-                    )));
-                }
-                effects
-            }
-            RequestKind::ResumeSession { .. } => {
-                self.reset_roster();
-                self.clear_transcript();
-                self.current_model = jstr(Some(&result), "model");
-                self.current_cwd = jstr(Some(&result), "cwd");
-                self.push_block(ChatBlock::Info(format!(
-                    "↻ resumed session ({})",
-                    self.current_cwd
-                )));
-                let mut effects = Effects::none();
-                effects.extend(self.request_history(None));
-                effects.extend(self.replace_session_stats());
-                effects.extend(self.request_roster(false));
-                effects
-            }
-            RequestKind::NewSession => {
-                self.reset_roster();
-                self.push_block(ChatBlock::Info("✓ new session".into()));
-                self.replace_session_stats()
-            }
-            RequestKind::Fork => {
-                // A fork registers a new cursor but leaves the active one
-                // alone, so the transcript on screen is still accurate.
-                self.push_block(ChatBlock::Info(
-                    "↳ forked a new branch (not active — switch to it to use it)".into(),
-                ));
-                self.request_roster(false)
-            }
-            RequestKind::NameBranch { .. } => {
-                // `name` is null when a blank name cleared the label.
-                let label = jstr_opt(Some(&result), "name");
-                self.push_block(ChatBlock::Info(match label {
-                    Some(name) => format!("✓ branch labelled “{name}”"),
-                    None => "✓ branch label cleared".into(),
-                }));
-                self.request_roster(false)
-            }
+            RequestKind::GetSessionStats => self.on_get_session_stats(result),
+            RequestKind::ResumeSession { .. } => self.on_resume_session(result),
+            RequestKind::NewSession => self.on_new_session(result),
+            RequestKind::Fork => self.on_fork(result),
+            RequestKind::NameBranch { .. } => self.on_name_branch(result),
             RequestKind::ListBranches {
                 generation,
                 open_manager,
-            } => {
-                if generation != self.roster_generation {
-                    return Effects::none();
-                }
-                self.branches = Self::branches_from_json(&result);
-                if open_manager {
-                    self.select_active_branch(true);
-                    return Effects::one(Effect::ShowBranchesDialog(super::BranchesDialog {
-                        branches: self.branches.clone(),
-                    }));
-                }
-                if self.open_modal == ModalId::Branches {
-                    self.select_active_branch(false);
-                }
-                Effects::one(Effect::Repaint)
-            }
-            RequestKind::SwitchBranch { .. } => {
-                let cursor_id = jstr(Some(&result), "cursorId");
-                self.clear_transcript();
-                self.push_block(ChatBlock::Info(format!(
-                    "↪ switched to branch {}",
-                    short_id(&cursor_id)
-                )));
-                self.roster_generation += 1;
-                // The switch reply already confirms the new active cursor.
-                for branch in &mut self.branches {
-                    branch.active = branch.cursor_id == cursor_id;
-                }
-                self.select_active_branch(false);
-                let mut effects = self.request_history(Some(cursor_id));
-                effects.extend(self.request_roster(false));
-                effects.extend(self.refresh_stats());
-                effects
-            }
-            RequestKind::GetState => {
-                self.current_model = jstr(Some(&result), "model");
-                self.current_cwd = jstr(Some(&result), "cwd");
-                self.current_provider = jstr(Some(&result), "provider");
-                Effects::one(Effect::Repaint)
-            }
-            RequestKind::ListModels => {
-                let mut models: Vec<(String, String)> = result
-                    .get("models")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|e| {
-                                let id = e.get("id")?.as_str()?.to_owned();
-                                Some((id, jstr(Some(e), "provider")))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                models.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-                self.models = models;
-                if self.model_picker_requested {
-                    self.model_picker_requested = false;
-                    if self.models.is_empty() {
-                        self.push_block(ChatBlock::Info("No models available.".into()));
-                        return Effects::one(Effect::Repaint);
-                    }
-                    let mut selected = None;
-                    let items = self
-                        .models
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (id, provider))| {
-                            let current =
-                                *id == self.current_model && *provider == self.current_provider;
-                            if current {
-                                selected = Some(i);
-                            }
-                            let mark = if current { "✓ " } else { "  " };
-                            super::PickerItem {
-                                label: format!("{mark}{provider:<18} {id}"),
-                                value: format!("{provider}:{id}"),
-                            }
-                        })
-                        .collect();
-                    return Effects::one(Effect::ShowPicker(super::Picker {
-                        kind: super::PickerKind::SetModel,
-                        title: "Select Model".into(),
-                        prompt: "  Provider           Model".into(),
-                        ok_label: Some("Select".into()),
-                        items,
-                        selected,
-                    }));
-                }
-                Effects::one(Effect::Repaint)
-            }
-            RequestKind::SetModel { .. } => {
-                let model = jstr(Some(&result), "model");
-                self.current_model = model.clone();
-                self.current_provider = jstr(Some(&result), "provider");
-                self.push_block(ChatBlock::Info(format!("→ model: {model}")));
-                if result.get("contextWindow").is_some() {
-                    self.usage.ctx_window = ju64(Some(&result), "contextWindow");
-                    self.usage.ctx_used = ju64(Some(&result), "estimatedUsed");
-                    self.usage.util = ju64(Some(&result), "utilizationPercent").min(255) as u8;
-                }
-                Effects::one(Effect::Repaint)
-            }
-            RequestKind::ListProviders => {
-                let providers: Vec<ProviderEntry> = result
-                    .get("providers")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .map(|p| ProviderEntry {
-                                name: jstr(Some(p), "name"),
-                                reachable: jbool(Some(p), "reachable"),
-                                active: jbool(Some(p), "active"),
-                                is_external: jbool(Some(p), "isExternal"),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if providers.is_empty() {
-                    self.push_block(ChatBlock::Info("No providers configured.".into()));
-                    Effects::one(Effect::Repaint)
-                } else {
-                    let selected = providers.iter().position(|p| p.active);
-                    let items = providers
-                        .iter()
-                        .map(|p| {
-                            let status = if p.reachable { "✓ ok" } else { "✗ down" };
-                            let flags = match (p.active, p.is_external) {
-                                (true, true) => "[active, external]",
-                                (true, false) => "[active]",
-                                (false, true) => "[external]",
-                                (false, false) => "",
-                            };
-                            let mark = if p.active { "✓ " } else { "  " };
-                            super::PickerItem {
-                                label: format!("{mark}{:<18} {:<8} {flags}", p.name, status)
-                                    .trim_end()
-                                    .to_owned(),
-                                value: p.name.clone(),
-                            }
-                        })
-                        .collect();
-                    self.providers = providers;
-                    Effects::one(Effect::ShowPicker(super::Picker {
-                        kind: super::PickerKind::Inspect,
-                        title: "Providers".into(),
-                        prompt: "  Provider           Status   Flags".into(),
-                        ok_label: None,
-                        items,
-                        selected,
-                    }))
-                }
-            }
-            RequestKind::ListSessions => {
-                let mut sessions: Vec<SessionEntry> = result
-                    .get("sessions")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .map(|s| SessionEntry {
-                                path: jstr(Some(s), "path"),
-                                mtime_secs: ju64(Some(s), "mtimeSecs"),
-                                entry_count: ju64(Some(s), "entryCount"),
-                                size_kb: ju64(Some(s), "sizeKb"),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                // Newest first, as rho-egui's picker shows them.
-                sessions.sort_by_key(|s| std::cmp::Reverse(s.mtime_secs));
-                if sessions.is_empty() {
-                    self.push_block(ChatBlock::Info("No previous sessions.".into()));
-                    Effects::one(Effect::Repaint)
-                } else {
-                    let now = super::layout::now_secs();
-                    let items = sessions
-                        .iter()
-                        .map(|e| super::PickerItem {
-                            label: super::layout::format_session_row(e, now),
-                            value: e.path.clone(),
-                        })
-                        .collect();
-                    self.sessions = sessions;
-                    Effects::one(Effect::ShowPicker(super::Picker {
-                        kind: super::PickerKind::ResumeSession,
-                        title: "Resume Session".into(),
-                        prompt: "Modified     Entries      Size   Session".into(),
-                        ok_label: Some("Resume".into()),
-                        items,
-                        selected: Some(0),
-                    }))
-                }
-            }
-            RequestKind::ListTools => {
-                let tools: Vec<ToolEntry> = result
-                    .get("tools")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .map(|t| ToolEntry {
-                                name: jstr(Some(t), "name"),
-                                description: jstr(Some(t), "description"),
-                                risk: jstr(Some(t), "risk"),
-                                // Pretty-printed; null (no schema) is empty,
-                                // never the string "null".
-                                parameters: t
-                                    .get("parameters")
-                                    .filter(|p| !p.is_null())
-                                    .and_then(|p| serde_json::to_string_pretty(p).ok())
-                                    .unwrap_or_default(),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                // An empty list still opens: the dialog says "No tools
-                // registered." itself (rho-egui's behaviour).
-                self.tools = tools;
-                Effects::one(Effect::ShowTextDialog(super::layout::tools_dialog(
-                    &self.tools,
-                )))
-            }
+            } => self.on_list_branches(generation, open_manager, result),
+            RequestKind::SwitchBranch { .. } => self.on_switch_branch(result),
+            RequestKind::GetState => self.on_get_state(result),
+            RequestKind::ListModels => self.on_list_models(result),
+            RequestKind::SetModel { .. } => self.on_set_model(result),
+            RequestKind::ListProviders => self.on_list_providers(result),
+            RequestKind::ListSessions => self.on_list_sessions(result),
+            RequestKind::ListTools => self.on_list_tools(result),
             RequestKind::GetHistory { generation, cursor } => {
-                if generation != self.history_generation {
-                    return Effects::none();
-                }
-                let inner = result.get("result").unwrap_or(&result);
-                match crate::app::history::blocks(inner, cursor.as_deref()) {
-                    Ok(history) => {
-                        // Restored history goes ABOVE the live turn; the
-                        // drafts move with their blocks.
-                        let offset = history.len();
-                        self.redirect_texts = std::mem::take(&mut self.redirect_texts)
-                            .into_iter()
-                            .map(|(index, draft)| (index + offset, draft))
-                            .collect();
-                        self.transcript.prepend_history(history);
-                    }
-                    Err(error) => return self.history_error(error),
-                }
-                Effects::one(Effect::Repaint)
+                self.on_get_history(generation, cursor, result)
             }
-            RequestKind::Compact => {
-                self.push_block(ChatBlock::Info("✓ compacted".into()));
-                self.refresh_stats()
-            }
-            RequestKind::Clear => {
-                self.clear_transcript();
-                self.push_block(ChatBlock::Info("✓ conversation cleared".into()));
-                self.refresh_stats()
-            }
+            RequestKind::Compact => self.on_compact(result),
+            RequestKind::Clear => self.on_clear(result),
             _ => Effects::none(),
         }
+    }
+
+    /// The figures, whole. A reply with no `totalCost` is a failure,
+    /// not a zero. Context or Stats asked for: the reply opens its dialog.
+    fn on_get_session_stats(&mut self, result: Value) -> Effects {
+        let api = result.get("apiUsage");
+        // A missing or invalid totalCost is NOT a confirmed zero.
+        if api
+            .and_then(|v| v.get("totalCost"))
+            .and_then(Value::as_f64)
+            .is_none()
+        {
+            return self.stats_failed("missing or invalid totalCost");
+        }
+        self.usage = UsageState {
+            status: StatsStatus::Available,
+            input: ju64(api, "totalInputTokens"),
+            output: ju64(api, "totalOutputTokens"),
+            cached: ju64(api, "totalCachedTokens"),
+            expenditure: Expenditure::from_api_usage(api),
+            ctx_used: ju64(Some(&result), "estimatedUsed"),
+            ctx_window: ju64(Some(&result), "contextWindow"),
+            util: ju64(Some(&result), "utilizationPercent").min(255) as u8,
+        };
+        self.stats_body = super::usage::stats_sections(&result, self.usage.expenditure);
+        // Context or Stats asked for: the reply opens the native Win32 dialog.
+        let mut effects = Effects::one(Effect::Repaint);
+        if self.context_modal_requested {
+            self.context_modal_requested = false;
+            effects.push(Effect::ShowTextDialog(super::layout::context_dialog(
+                &self.stats_body,
+            )));
+        } else if self.stats_dialog_requested {
+            self.stats_dialog_requested = false;
+            effects.push(Effect::ShowTextDialog(super::layout::stats_dialog(
+                &self.stats_body,
+            )));
+        }
+        effects
+    }
+
+    /// A session replacement: roster and transcript void, history and
+    /// figures refetched for the resumed session.
+    fn on_resume_session(&mut self, result: Value) -> Effects {
+        self.reset_roster();
+        self.clear_transcript();
+        self.current_model = jstr(Some(&result), "model");
+        self.current_cwd = jstr(Some(&result), "cwd");
+        self.push_block(ChatBlock::Info(format!(
+            "↻ resumed session ({})",
+            self.current_cwd
+        )));
+        let mut effects = Effects::none();
+        effects.extend(self.request_history(None));
+        effects.extend(self.replace_session_stats());
+        effects.extend(self.request_roster(false));
+        effects
+    }
+
+    /// A session replacement: roster void, figures refetched. The
+    /// transcript is left as it is (rho-egui clears it here; see #8).
+    fn on_new_session(&mut self, _result: Value) -> Effects {
+        self.reset_roster();
+        self.push_block(ChatBlock::Info("✓ new session".into()));
+        self.replace_session_stats()
+    }
+
+    /// A fork registers a cursor and leaves the active one alone.
+    fn on_fork(&mut self, _result: Value) -> Effects {
+        // A fork registers a new cursor but leaves the active one
+        // alone, so the transcript on screen is still accurate.
+        self.push_block(ChatBlock::Info(
+            "↳ forked a new branch (not active — switch to it to use it)".into(),
+        ));
+        self.request_roster(false)
+    }
+
+    /// `name` is null when a blank name cleared the label.
+    fn on_name_branch(&mut self, result: Value) -> Effects {
+        // `name` is null when a blank name cleared the label.
+        let label = jstr_opt(Some(&result), "name");
+        self.push_block(ChatBlock::Info(match label {
+            Some(name) => format!("✓ branch labelled “{name}”"),
+            None => "✓ branch label cleared".into(),
+        }));
+        self.request_roster(false)
+    }
+
+    /// A roster for an older generation is dropped. `open_manager`
+    /// opens the native dialog; a background refresh only repaints.
+    fn on_list_branches(&mut self, generation: u64, open_manager: bool, result: Value) -> Effects {
+        if generation != self.roster_generation {
+            return Effects::none();
+        }
+        self.branches = Self::branches_from_json(&result);
+        if open_manager {
+            self.select_active_branch(true);
+            return Effects::one(Effect::ShowBranchesDialog(super::BranchesDialog {
+                branches: self.branches.clone(),
+            }));
+        }
+        if self.open_modal == ModalId::Branches {
+            self.select_active_branch(false);
+        }
+        Effects::one(Effect::Repaint)
+    }
+
+    /// The reply confirms the new active cursor; history, roster and
+    /// figures are refetched for it.
+    fn on_switch_branch(&mut self, result: Value) -> Effects {
+        let cursor_id = jstr(Some(&result), "cursorId");
+        self.clear_transcript();
+        self.push_block(ChatBlock::Info(format!(
+            "↪ switched to branch {}",
+            short_id(&cursor_id)
+        )));
+        self.roster_generation += 1;
+        // The switch reply already confirms the new active cursor.
+        for branch in &mut self.branches {
+            branch.active = branch.cursor_id == cursor_id;
+        }
+        self.select_active_branch(false);
+        let mut effects = self.request_history(Some(cursor_id));
+        effects.extend(self.request_roster(false));
+        effects.extend(self.refresh_stats());
+        effects
+    }
+
+    /// Model, provider and cwd, as rho sees them.
+    fn on_get_state(&mut self, result: Value) -> Effects {
+        self.current_model = jstr(Some(&result), "model");
+        self.current_cwd = jstr(Some(&result), "cwd");
+        self.current_provider = jstr(Some(&result), "provider");
+        Effects::one(Effect::Repaint)
+    }
+
+    /// Sorted by provider then id. A pending Choose model opens the
+    /// picker with the current one highlighted.
+    fn on_list_models(&mut self, result: Value) -> Effects {
+        let mut models: Vec<(String, String)> = result
+            .get("models")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|e| {
+                        let id = e.get("id")?.as_str()?.to_owned();
+                        Some((id, jstr(Some(e), "provider")))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        models.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        self.models = models;
+        if self.model_picker_requested {
+            self.model_picker_requested = false;
+            if self.models.is_empty() {
+                self.push_block(ChatBlock::Info("No models available.".into()));
+                return Effects::one(Effect::Repaint);
+            }
+            let mut selected = None;
+            let items = self
+                .models
+                .iter()
+                .enumerate()
+                .map(|(i, (id, provider))| {
+                    let current = *id == self.current_model && *provider == self.current_provider;
+                    if current {
+                        selected = Some(i);
+                    }
+                    let mark = if current { "✓ " } else { "  " };
+                    super::PickerItem {
+                        label: format!("{mark}{provider:<18} {id}"),
+                        value: format!("{provider}:{id}"),
+                    }
+                })
+                .collect();
+            return Effects::one(Effect::ShowPicker(super::Picker {
+                kind: super::PickerKind::SetModel,
+                title: "Select Model".into(),
+                prompt: "  Provider           Model".into(),
+                ok_label: Some("Select".into()),
+                items,
+                selected,
+            }));
+        }
+        Effects::one(Effect::Repaint)
+    }
+
+    /// The context figures ride along when rho sends them.
+    fn on_set_model(&mut self, result: Value) -> Effects {
+        let model = jstr(Some(&result), "model");
+        self.current_model = model.clone();
+        self.current_provider = jstr(Some(&result), "provider");
+        self.push_block(ChatBlock::Info(format!("→ model: {model}")));
+        if result.get("contextWindow").is_some() {
+            self.usage.ctx_window = ju64(Some(&result), "contextWindow");
+            self.usage.ctx_used = ju64(Some(&result), "estimatedUsed");
+            self.usage.util = ju64(Some(&result), "utilizationPercent").min(255) as u8;
+        }
+        Effects::one(Effect::Repaint)
+    }
+
+    /// Opens the read-only inspector; an empty list is said in the transcript.
+    fn on_list_providers(&mut self, result: Value) -> Effects {
+        let providers: Vec<ProviderEntry> = result
+            .get("providers")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(|p| ProviderEntry {
+                        name: jstr(Some(p), "name"),
+                        reachable: jbool(Some(p), "reachable"),
+                        active: jbool(Some(p), "active"),
+                        is_external: jbool(Some(p), "isExternal"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if providers.is_empty() {
+            self.push_block(ChatBlock::Info("No providers configured.".into()));
+            Effects::one(Effect::Repaint)
+        } else {
+            let selected = providers.iter().position(|p| p.active);
+            let items = providers
+                .iter()
+                .map(|p| {
+                    let status = if p.reachable { "✓ ok" } else { "✗ down" };
+                    let flags = match (p.active, p.is_external) {
+                        (true, true) => "[active, external]",
+                        (true, false) => "[active]",
+                        (false, true) => "[external]",
+                        (false, false) => "",
+                    };
+                    let mark = if p.active { "✓ " } else { "  " };
+                    super::PickerItem {
+                        label: format!("{mark}{:<18} {:<8} {flags}", p.name, status)
+                            .trim_end()
+                            .to_owned(),
+                        value: p.name.clone(),
+                    }
+                })
+                .collect();
+            self.providers = providers;
+            Effects::one(Effect::ShowPicker(super::Picker {
+                kind: super::PickerKind::Inspect,
+                title: "Providers".into(),
+                prompt: "  Provider           Status   Flags".into(),
+                ok_label: None,
+                items,
+                selected,
+            }))
+        }
+    }
+
+    /// Newest first, as rho-egui's picker shows them.
+    fn on_list_sessions(&mut self, result: Value) -> Effects {
+        let mut sessions: Vec<SessionEntry> = result
+            .get("sessions")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(|s| SessionEntry {
+                        path: jstr(Some(s), "path"),
+                        mtime_secs: ju64(Some(s), "mtimeSecs"),
+                        entry_count: ju64(Some(s), "entryCount"),
+                        size_kb: ju64(Some(s), "sizeKb"),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // Newest first, as rho-egui's picker shows them.
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.mtime_secs));
+        if sessions.is_empty() {
+            self.push_block(ChatBlock::Info("No previous sessions.".into()));
+            Effects::one(Effect::Repaint)
+        } else {
+            let now = super::layout::now_secs();
+            let items = sessions
+                .iter()
+                .map(|e| super::PickerItem {
+                    label: super::layout::format_session_row(e, now),
+                    value: e.path.clone(),
+                })
+                .collect();
+            self.sessions = sessions;
+            Effects::one(Effect::ShowPicker(super::Picker {
+                kind: super::PickerKind::ResumeSession,
+                title: "Resume Session".into(),
+                prompt: "Modified     Entries      Size   Session".into(),
+                ok_label: Some("Resume".into()),
+                items,
+                selected: Some(0),
+            }))
+        }
+    }
+
+    /// An empty list still opens: the dialog says "No tools registered."
+    fn on_list_tools(&mut self, result: Value) -> Effects {
+        let tools: Vec<ToolEntry> = result
+            .get("tools")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(|t| ToolEntry {
+                        name: jstr(Some(t), "name"),
+                        description: jstr(Some(t), "description"),
+                        risk: jstr(Some(t), "risk"),
+                        // Pretty-printed; null (no schema) is empty,
+                        // never the string "null".
+                        parameters: t
+                            .get("parameters")
+                            .filter(|p| !p.is_null())
+                            .and_then(|p| serde_json::to_string_pretty(p).ok())
+                            .unwrap_or_default(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // An empty list still opens: the dialog says "No tools
+        // registered." itself (rho-egui's behaviour).
+        self.tools = tools;
+        Effects::one(Effect::ShowTextDialog(super::layout::tools_dialog(
+            &self.tools,
+        )))
+    }
+
+    /// A reply for an older generation is dropped. Restored history goes
+    /// ABOVE the live turn; the redirect drafts move with their blocks.
+    fn on_get_history(
+        &mut self,
+        generation: u64,
+        cursor: Option<String>,
+        result: Value,
+    ) -> Effects {
+        if generation != self.history_generation {
+            return Effects::none();
+        }
+        let inner = result.get("result").unwrap_or(&result);
+        match crate::app::history::blocks(inner, cursor.as_deref()) {
+            Ok(history) => {
+                // Restored history goes ABOVE the live turn; the
+                // drafts move with their blocks.
+                let offset = history.len();
+                self.redirect_texts = std::mem::take(&mut self.redirect_texts)
+                    .into_iter()
+                    .map(|(index, draft)| (index + offset, draft))
+                    .collect();
+                self.transcript.prepend_history(history);
+            }
+            Err(error) => return self.history_error(error),
+        }
+        Effects::one(Effect::Repaint)
+    }
+
+    /// Acknowledged in the transcript; figures refetched.
+    fn on_compact(&mut self, _result: Value) -> Effects {
+        self.push_block(ChatBlock::Info("✓ compacted".into()));
+        self.refresh_stats()
+    }
+
+    /// The transcript empties; figures refetched.
+    fn on_clear(&mut self, _result: Value) -> Effects {
+        self.clear_transcript();
+        self.push_block(ChatBlock::Info("✓ conversation cleared".into()));
+        self.refresh_stats()
     }
 
     // -- History --
