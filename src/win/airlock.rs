@@ -256,61 +256,45 @@ unsafe fn dispatch(
             Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
         }
         WM_COMMAND => on_command(hwnd, msg, wparam, lparam),
-        // The harness's question: "what are you showing?". Answered by
-        // setting the title to `app::visible_text`; the next `act` puts
-        // the real title back. In the application's own message range.
+        // The harness's questions, in the application's own message range.
+        // "What are you showing?" sets the title to `app::visible_text`; the
+        // others to a rect, a height or a count. The next `act` puts the
+        // real title back. Each computes its answer as owned
+        // text and hands it to `answer_in_title`, which writes it and
+        // marks the title borrowed: one place for the pair, so the next
+        // question is one line of arithmetic and not a fifth copy.
         MSG_QUERY_TEXT => {
-            let shown = bundle(hwnd).read(app::visible_text);
-            if let Some(shown) = shown {
-                // SAFETY: plain Win32 call; the HSTRING lives for the call.
-                let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(shown)) };
-                bundle(hwnd).with_bundle(|b| b.title_borrowed = true);
+            // `visible_text` is always an answer; only a window with no
+            // bundle has none, and then there is no title to borrow.
+            if let Some(shown) = bundle(hwnd).read(app::visible_text) {
+                answer_in_title(hwnd, shown);
             }
             Ok(LRESULT(0))
         }
         MSG_QUERY_MODAL_RECT => {
-            let i = wparam.0;
-            let answer = bundle(hwnd)
-                .with_bundle(|b| b.renderer.modal_row_rect_px(hwnd, i))
-                .flatten()
-                .map(|(x, y, w, h)| format!("{x},{y},{w},{h}"))
-                .unwrap_or_else(|| "none".to_owned());
-            // SAFETY: plain Win32 call; the HSTRING lives for the call.
-            let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(answer)) };
-            bundle(hwnd).with_bundle(|b| b.title_borrowed = true);
+            let rect = bundle(hwnd)
+                .with_bundle(|b| b.renderer.modal_row_rect_px(hwnd, wparam.0))
+                .flatten();
+            answer_in_title(hwnd, rect.map_or_else(none_text, rect_text));
             Ok(LRESULT(0))
         }
         MSG_QUERY_HEADER_HEIGHT => {
-            let answer = bundle(hwnd)
-                .with_bundle(|b| b.renderer.header_height_px(hwnd))
-                .map(|h| h.to_string())
-                .unwrap_or_else(|| "none".to_owned());
-            // SAFETY: plain Win32 call; the HSTRING lives for the call.
-            let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(answer)) };
-            bundle(hwnd).with_bundle(|b| b.title_borrowed = true);
+            let height = bundle(hwnd).with_bundle(|b| b.renderer.header_height_px(hwnd));
+            answer_in_title(hwnd, height.map_or_else(none_text, |h| h.to_string()));
             Ok(LRESULT(0))
         }
         MSG_QUERY_TRANSCRIPT_RECT => {
-            let i = wparam.0;
-            let answer = bundle(hwnd)
-                .with_bundle(|b| b.renderer.transcript_row_rect_px(hwnd, i))
-                .flatten()
-                .map(|(x, y, w, h)| format!("{x},{y},{w},{h}"))
-                .unwrap_or_else(|| "none".to_owned());
-            // SAFETY: plain Win32 call; the HSTRING lives for the call.
-            let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(answer)) };
-            bundle(hwnd).with_bundle(|b| b.title_borrowed = true);
+            let rect = bundle(hwnd)
+                .with_bundle(|b| b.renderer.transcript_row_rect_px(hwnd, wparam.0))
+                .flatten();
+            answer_in_title(hwnd, rect.map_or_else(none_text, rect_text));
             Ok(LRESULT(0))
         }
         MSG_QUERY_COMPOSER_RECT => {
-            let answer = bundle(hwnd)
+            let rect = bundle(hwnd)
                 .with_bundle(|b| b.renderer.composer_rect_px(hwnd))
-                .flatten()
-                .map(|(x, y, w, h)| format!("{x},{y},{w},{h}"))
-                .unwrap_or_else(|| "none".to_owned());
-            // SAFETY: plain Win32 call; the HSTRING lives for the call.
-            let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(answer)) };
-            bundle(hwnd).with_bundle(|b| b.title_borrowed = true);
+                .flatten();
+            answer_in_title(hwnd, rect.map_or_else(none_text, rect_text));
             Ok(LRESULT(0))
         }
         MSG_FENCE => {
@@ -318,10 +302,9 @@ unsafe fn dispatch(
             Ok(LRESULT(0))
         }
         MSG_QUERY_FENCE => {
-            let n = bundle(hwnd).with_bundle(|b| b.fences).unwrap_or(0);
-            // SAFETY: plain Win32 call; the HSTRING lives for the call.
-            let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(n.to_string())) };
-            bundle(hwnd).with_bundle(|b| b.title_borrowed = true);
+            // A window with no bundle has processed no fences.
+            let fences = bundle(hwnd).with_bundle(|b| b.fences).unwrap_or(0);
+            answer_in_title(hwnd, fences.to_string());
             Ok(LRESULT(0))
         }
         bridge::MSG_RHO_LINE => {
@@ -364,6 +347,30 @@ unsafe fn dispatch(
             Ok(unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
         }
     }
+}
+
+/// A harness question's answer, put in the title for the harness to
+/// read; the title is then the harness's until it reads it (or
+/// `WM_GETTEXT` arrives). The one place the pair - write, then mark
+/// borrowed - happens.
+fn answer_in_title(hwnd: HWND, answer: String) {
+    // SAFETY: plain Win32 call; the HSTRING lives for the call.
+    let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(answer)) };
+    bundle(hwnd).with_bundle(|b| b.title_borrowed = true);
+}
+
+/// A rect as the harness reads it: "x,y,w,h".
+fn rect_text((x, y, w, h): (i32, i32, i32, i32)) -> String {
+    format!("{x},{y},{w},{h}")
+}
+
+/// What a question answers when the thing it asked about is not on
+/// screen: the WORD "none", not a withheld answer. The harness reads
+/// the title after every query, so a query that wrote nothing would
+/// hand back the previous answer - row 3's rect for a question about
+/// row 5. A window with no bundle (gone already) answers it too.
+fn none_text() -> String {
+    "none".to_owned()
 }
 
 /// `WM_PAINT`: snapshot the state into a `Frame`, lay out, and draw.
