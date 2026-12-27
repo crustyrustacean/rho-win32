@@ -5,7 +5,9 @@
 // type (the next line forbids it), so all of it runs in `cargo test` with no
 // window - the reason for the layer.
 //
-// Public API, in full (the scaffold's; the chat state machine extends it):
+// The scaffold's half of the public API, in full (the chat state machine
+// in `agent.rs`, `layout.rs` and the rest adds the handlers and the words
+// for everything rho says):
 //
 // - [`AppState`]     the state; the window is a pure function of it
 // - [`Effect`], [`Effects`]   what a handler asks the floor to do
@@ -14,6 +16,8 @@
 // - [`handle_resize`], [`handle_dpi_changed`], [`handle_settings_changed`]
 // - [`title_text`], [`header_text`], [`status_text`]  the words the window shows
 // - [`Notice`], [`Severity`], [`Incident`], [`describe`]  errors, as data
+// - [`handle_key`], [`handle_char`], [`handle_action`], [`handle_command`]  input
+// - [`visible_text`], [`transcript_rows`]  the window's own account of what it shows
 //
 // Contract for every handler: take `&mut AppState`, return an `Effects` -
 // what should happen, never how. `src/win/` decides how.
@@ -521,8 +525,8 @@ pub enum Effect {
     ShowTextDialog(TextDialog),
     /// Show the native Win32 Branches modal dialog.
     ShowBranchesDialog(BranchesDialog),
-    /// Write a request to rho. The floor owns the id counter and the
-    /// `Pending` entry; the app only says what to send.
+    /// Write a request to rho. The app assigns the id and keeps the
+    /// `Pending` entry (`AppState::send`); the floor only writes the line.
     Send(rpc::Request),
 }
 
@@ -868,7 +872,8 @@ pub fn handle_caret_blink(s: &mut AppState) -> Effects {
     Effects::one(Effect::Repaint)
 }
 
-/// A key press. Nothing in the scaffold reads keys.
+/// A key press. Routed by what owns the keyboard: an approval's
+/// redirect box, an open panel, else the composer.
 pub fn handle_key(s: &mut AppState, event: KeyEvent) -> Effects {
     use Key::*;
     // A redirect box has the keyboard: Backspace edits its draft,
@@ -1212,8 +1217,6 @@ pub fn command(id: u16) -> Option<Command> {
     menu_items().nth(index).map(|item| item.command)
 }
 
-/// A menu command or accelerator. Exit is platform work and never reaches
-/// here; nothing else is on the bar yet.
 /// A click on a modal's row - a button, say. What each does is
 /// rho-egui's: picking a model or a session sends and CLOSES; the
 /// Context buttons send and close; a branch action sends and KEEPS the
@@ -1407,8 +1410,6 @@ pub fn handle_spawn_failed(s: &mut AppState, incident: &Incident) -> Effects {
     Effects::one(Effect::Report(describe(incident)))
 }
 
-/// One line of rho's stdout arrived. Parsing is pure (rpc.rs); until the
-/// protocol module lands this is the honest no-op.
 /// One stdout line from rho. Parsed by `rpc` (pure), routed here.
 pub fn handle_line(s: &mut AppState, line: &str) -> Effects {
     let Some(event) = rpc::parse_line(line, &mut s.pending) else {
@@ -1445,9 +1446,6 @@ impl AppState {
         }
     }
 
-    /// Text the user typed or pasted, into the composer - which
-    /// ignores it when it does not have the keyboard (a modal or the
-    /// approval redirect box is up). One repaint for the batch.
     /// Opens a panel: the one door every open goes through, so the
     /// keyboard cursor starts clean each time.
     pub fn open_panel(&mut self, id: agent::ModalId) {
@@ -1463,6 +1461,10 @@ impl AppState {
         self.composer.refocus();
     }
 
+    /// Text the user typed or pasted, into whichever input owns the
+    /// keyboard: a panel's input, an approval's redirect draft, else the
+    /// composer - which ignores it when it does not have the keyboard.
+    /// One repaint for the batch.
     pub fn handle_char(&mut self, text: &str) -> Effects {
         // A panel's input owns the keyboard while the panel is open;
         // the composer is blurred (and would refuse anyway).
