@@ -6,7 +6,7 @@
        the same thing. icon-small.svg is the 16/24/32 cut of this.
 
        After editing either SVG:  bash tools/render-icon.sh
-       then cargo build --release to re-embed. Nothing in src/win changes. -->
+       then cargo build (release) to re-embed. Nothing in src/win changes. -->
 
   <!-- Tile -->
   <rect x="16" y="16" width="224" height="224" rx="48" fill="#29211B"/>

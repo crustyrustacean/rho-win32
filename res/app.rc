@@ -9,5 +9,5 @@
 #define IDI_APP 1
 
 // "../" because .rc paths resolve from THIS file's directory, not the
-// crate root ([PAIN] #50]).
+// crate root ([PAIN] #50)..
 IDI_APP ICON "../assets/icon.ico"

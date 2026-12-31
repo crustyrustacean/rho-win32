@@ -39,4 +39,19 @@ for s in 48 64 256; do render assets/icon.svg        $s "$work/detailed-$s.png";
   "$work/small-16.png" "$work/small-24.png" "$work/small-32.png" \
   "$work/detailed-48.png" "$work/detailed-64.png" "$work/detailed-256.png"
 
+# The look, not just the bytes: a malformed SVG (XML forbids `--` inside a
+# comment) makes Chrome draw its broken-image placeholder, and the packer
+# packs THAT, at every size, and says nothing. A rendered icon must contain the
+# oxide; a placeholder never does. One pixel of it proves the drawing rendered.
+# Only the six renders: `icopack dump` writes opaque entry-*.png beside them.
+for png in "$work"/small-{16,24,32}.png "$work"/detailed-{48,64,256}.png; do
+  # A rendered icon is transparent at its corner (the tile is rounded) and
+  # carries oxide somewhere. Chrome's placeholder is opaque at the corner
+  # and carries grey, black and a green leaf. Two facts, one test each.
+  corner=$(magick "$png" -format "%[fx:int(255*u.p{0,0}.a)]" info:)
+  oxide=$(magick "$png" -alpha off -fuzz 12% -fill white +opaque "#E86126" -fill black -opaque white -format "%[fx:int(mean*w*h)]" info:)
+  [ "$corner" = 0 ] || { echo "$png: opaque at the corner; the SVG did not render (malformed?)" >&2; exit 1; }
+  [ "$oxide" -gt 0 ] || { echo "$png: no oxide pixel; the SVG did not render (malformed?)" >&2; exit 1; }
+done
+
 echo "Rebuild (cargo build --release) to re-embed."
