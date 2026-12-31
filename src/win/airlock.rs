@@ -38,6 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::HSTRING;
 
 use super::bridge;
+use super::clipboard;
 use super::d2d::D2dRenderer;
 use super::dialog;
 use super::menu::Menu;
@@ -775,6 +776,14 @@ fn execute_one(hwnd: HWND, effect: Effect) {
                     format!("Could not send {} to rho: {reason}.", request.kind.name()),
                 );
                 message::show(hwnd, &notice);
+            }
+        }
+        Effect::CopyToClipboard(text) => {
+            let _ = clipboard::write_text(hwnd, &text);
+        }
+        Effect::PasteFromClipboard => {
+            if let Some(text) = clipboard::read_text(hwnd) {
+                decide(hwnd, |s| app::handle_paste(s, &text));
             }
         }
     }

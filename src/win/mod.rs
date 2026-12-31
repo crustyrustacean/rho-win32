@@ -22,6 +22,7 @@
 
 mod airlock;
 mod bridge;
+mod clipboard;
 mod d2d;
 mod dialog;
 mod icon;

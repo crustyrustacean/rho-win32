@@ -520,6 +520,11 @@ pub enum Effect {
     /// Write a request to rho. The app assigns the id and keeps the
     /// `Pending` entry (`AppState::send`); the floor only writes the line.
     Send(rpc::Request),
+    /// Place UTF-8 text on the system clipboard.
+    CopyToClipboard(String),
+    /// Read UTF-8 text from the system clipboard and feed it back through
+    /// [`handle_paste`].
+    PasteFromClipboard,
 }
 
 /// A handler's whole answer: zero or more [`Effect`]s, in execution order.
@@ -916,6 +921,12 @@ fn handle_redirect_key(s: &mut AppState, i: usize, event: KeyEvent) -> Effects {
             s.composer.refocus();
             Effects::one(Effect::Repaint)
         }
+        Other(k) if event.modifiers.ctrl && !event.modifiers.alt => match k as u8 as char {
+            'C' => handle_command(s, Command::Copy),
+            'X' => handle_command(s, Command::Cut),
+            'V' => handle_command(s, Command::Paste),
+            _ => Effects::none(),
+        },
         _ => Effects::none(),
     }
 }
@@ -982,6 +993,12 @@ fn handle_composer_key(s: &mut AppState, event: KeyEvent) -> Effects {
                 Effects::none()
             }
         }
+        Other(k) if event.modifiers.ctrl && !event.modifiers.alt => match k as u8 as char {
+            'C' => handle_command(s, Command::Copy),
+            'X' => handle_command(s, Command::Cut),
+            'V' => handle_command(s, Command::Paste),
+            _ => Effects::none(),
+        },
         _ => Effects::none(),
     }
 }
@@ -1062,6 +1079,12 @@ pub enum Command {
     ListSessions,
     /// Close the window, which ends the message loop.
     Exit,
+    /// Edit > Cut: copies the active input draft and clears it.
+    Cut,
+    /// Edit > Copy: copies the active input draft, or the latest response.
+    Copy,
+    /// Edit > Paste: inserts clipboard text at the active input caret.
+    Paste,
     /// Edit > Choose model...: lists models, opens the picker.
     ChooseModel,
     /// Edit > Providers...: lists providers; the reply opens the modal.
@@ -1090,6 +1113,9 @@ impl Command {
         Command::NewSession,
         Command::ListSessions,
         Command::Exit,
+        Command::Cut,
+        Command::Copy,
+        Command::Paste,
         Command::ChooseModel,
         Command::Providers,
         Command::Branches,
@@ -1157,6 +1183,34 @@ pub const MENUS: &[Menu] = &[
     Menu {
         name: "Edit",
         items: &[
+            item(
+                "Cut",
+                Some(Shortcut {
+                    key: 'X',
+                    ctrl: true,
+                    shift: false,
+                }),
+                Command::Cut,
+            ),
+            item(
+                "Copy",
+                Some(Shortcut {
+                    key: 'C',
+                    ctrl: true,
+                    shift: false,
+                }),
+                Command::Copy,
+            ),
+            item(
+                "Paste",
+                Some(Shortcut {
+                    key: 'V',
+                    ctrl: true,
+                    shift: false,
+                }),
+                Command::Paste,
+            ),
+            MenuEntry::Separator,
             item("Choose model...", None, Command::ChooseModel),
             item("Providers...", None, Command::Providers),
             MenuEntry::Separator,
@@ -1319,6 +1373,91 @@ pub fn handle_modal_input(s: &mut AppState, action: layout::Action, text: &str) 
     Effects::one(Effect::Repaint)
 }
 
+/// Cut the active input's text (redirect box or composer) to the clipboard.
+fn handle_cut(s: &mut AppState) -> Effects {
+    if let Some(i) = s.redirect_focus {
+        let Some(text) = s.redirect_texts.get_mut(&i) else {
+            return Effects::none();
+        };
+        if text.is_empty() {
+            return Effects::none();
+        }
+        let taken = std::mem::take(text);
+        s.caret_visible = true;
+        return Effects::many([Effect::CopyToClipboard(taken), Effect::Repaint]);
+    }
+    if s.composer.focused && !s.composer.text.is_empty() {
+        let taken = std::mem::take(&mut s.composer.text);
+        s.composer.caret = 0;
+        s.caret_visible = true;
+        return Effects::many([Effect::CopyToClipboard(taken), Effect::Repaint]);
+    }
+    Effects::none()
+}
+
+/// Copy the active input's draft (if non-empty), or else the latest
+/// response/message/tool output from the transcript.
+fn handle_copy(s: &mut AppState) -> Effects {
+    if let Some(i) = s.redirect_focus
+        && let Some(text) = s.redirect_texts.get(&i)
+        && !text.is_empty()
+    {
+        return Effects::one(Effect::CopyToClipboard(text.clone()));
+    }
+    if s.composer.focused && !s.composer.text.is_empty() {
+        return Effects::one(Effect::CopyToClipboard(s.composer.text.clone()));
+    }
+    let fallback = s.transcript.blocks().iter().rev().find_map(|b| match b {
+        block::ChatBlock::Response { text, .. }
+        | block::ChatBlock::ResponseStreaming(text)
+        | block::ChatBlock::User(text)
+        | block::ChatBlock::Steer(text)
+            if !text.is_empty() =>
+        {
+            Some(text.clone())
+        }
+        block::ChatBlock::ToolCall {
+            output: Some(out), ..
+        } if !out.is_empty() => Some(out.clone()),
+        _ => None,
+    });
+    match fallback {
+        Some(text) => Effects::one(Effect::CopyToClipboard(text)),
+        None => Effects::none(),
+    }
+}
+
+/// Insert pasted clipboard text into whichever input currently owns the
+/// keyboard (redirect box, open modal input, or composer).
+pub fn handle_paste(s: &mut AppState, text: &str) -> Effects {
+    if text.is_empty() {
+        return Effects::none();
+    }
+    let clean = text.replace("\r\n", "\n").replace('\r', "\n");
+    if s.open_modal != agent::ModalId::None {
+        let single_line = clean.replace('\n', " ");
+        let action = layout::modal_rows(s).1.into_iter().find_map(|r| match r {
+            layout::Row::Input { action, .. } => Some(action),
+            _ => None,
+        });
+        return match action {
+            Some(a) => handle_modal_input(s, a, &single_line),
+            None => Effects::none(),
+        };
+    }
+    if let Some(i) = s.redirect_focus {
+        s.redirect_texts.entry(i).or_default().push_str(&clean);
+        s.caret_visible = true;
+        return Effects::one(Effect::Repaint);
+    }
+    if s.composer.focused {
+        s.composer.insert(&clean);
+        s.caret_visible = true;
+        return Effects::one(Effect::Repaint);
+    }
+    Effects::none()
+}
+
 /// A menu item fired. What each one does is rho-egui's menu button's
 /// behaviour: some send a request and open on the reply (the reply has
 /// the rows), some open at once. Whatever opens takes the keyboard from
@@ -1327,6 +1466,9 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
     match command {
         Command::Exit => Effects::none(),
         Command::NewSession => handle_action(s, layout::Action::NewSession),
+        Command::Cut => handle_cut(s),
+        Command::Copy => handle_copy(s),
+        Command::Paste => Effects::one(Effect::PasteFromClipboard),
         Command::ChooseModel => {
             s.model_filter.clear();
             s.model_picker_requested = true;

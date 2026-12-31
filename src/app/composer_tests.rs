@@ -506,3 +506,67 @@ fn the_fake_turn_lands_in_visible_text() {
     assert!(shown.contains("The function is empty."), "answer");
     assert!(!app.busy, "the turn ended");
 }
+
+#[test]
+fn cut_and_copy_and_paste_operate_on_the_composer() {
+    let mut app = drafted("hello world");
+    let eff = handle_command(&mut app, Command::Copy);
+    assert_eq!(
+        eff.as_slice(),
+        &[Effect::CopyToClipboard("hello world".into())]
+    );
+    assert_eq!(app.composer.text, "hello world");
+
+    let eff = handle_command(&mut app, Command::Cut);
+    assert_eq!(
+        eff.as_slice(),
+        &[
+            Effect::CopyToClipboard("hello world".into()),
+            Effect::Repaint
+        ]
+    );
+    assert_eq!(app.composer.text, "");
+    assert_eq!(app.composer.caret, 0);
+
+    let eff = handle_command(&mut app, Command::Paste);
+    assert_eq!(eff.as_slice(), &[Effect::PasteFromClipboard]);
+
+    let eff = handle_paste(&mut app, "line one\r\nline two");
+    assert_eq!(eff.as_slice(), &[Effect::Repaint]);
+    assert_eq!(app.composer.text, "line one\nline two");
+}
+
+#[test]
+fn copy_falls_back_to_latest_response_when_composer_is_empty() {
+    let mut app = AppState::default();
+    app.transcript.push(crate::app::block::ChatBlock::Response {
+        text: "Latest answer".into(),
+        expanded: true,
+    });
+    let eff = handle_command(&mut app, Command::Copy);
+    assert_eq!(
+        eff.as_slice(),
+        &[Effect::CopyToClipboard("Latest answer".into())]
+    );
+}
+
+#[test]
+fn paste_and_cut_route_to_redirect_box_when_focused() {
+    let mut app = AppState::default();
+    app.composer.blur();
+    app.redirect_focus = Some(0);
+    handle_paste(&mut app, "do it differently\r\nplease");
+    assert_eq!(
+        app.redirect_texts.get(&0).map(String::as_str),
+        Some("do it differently\nplease")
+    );
+    let eff = handle_command(&mut app, Command::Cut);
+    assert_eq!(
+        eff.as_slice(),
+        &[
+            Effect::CopyToClipboard("do it differently\nplease".into()),
+            Effect::Repaint,
+        ]
+    );
+    assert_eq!(app.redirect_texts.get(&0).map(String::as_str), Some(""));
+}
