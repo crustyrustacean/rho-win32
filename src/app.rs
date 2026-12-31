@@ -691,6 +691,38 @@ pub fn transcript_rows(s: &AppState) -> Vec<layout::Row> {
         .collect()
 }
 
+/// The first block whose rows include a button labelled `label`, or
+/// `None`. "The block with the Approve button" is what a scenario means
+/// to click; which index that is depends on what rho sent before it.
+pub fn block_with_button(
+    blocks: &[(layout::Frame, Vec<layout::Row>)],
+    label: &str,
+) -> Option<usize> {
+    blocks.iter().position(|(_, rows)| {
+        rows.iter()
+            .any(|r| matches!(r, layout::Row::Button { label: l, .. } if l == label))
+    })
+}
+
+/// The transcript row holding BLOCK `block`'s button with `label`, or
+/// `None` when that block has no such button. By label, not ordinal: a
+/// new button on one block must not move what another block's ordinal
+/// means. (The harness aims clicks by this; `visible_text` counts rows.)
+///
+/// Works on the laid-out blocks - one row list per block - because that
+/// is what both the state and the renderer's `Frame` hold.
+pub fn button_row_with_label(
+    blocks: &[(layout::Frame, Vec<layout::Row>)],
+    block: usize,
+    label: &str,
+) -> Option<usize> {
+    let (_, rows) = blocks.get(block)?;
+    let within = rows
+        .iter()
+        .position(|r| matches!(r, layout::Row::Button { label: l, .. } if l == label))?;
+    Some(blocks[..block].iter().map(|(_, r)| r.len()).sum::<usize>() + within)
+}
+
 pub fn transcript_lines(s: &AppState) -> Vec<String> {
     transcript_rows(s)
         .into_iter()
@@ -1586,6 +1618,11 @@ pub fn handle_action(s: &mut AppState, action: layout::Action) -> Effects {
         // A panel's input actions: reached through handle_modal_input,
         // which knows the text; a bare action has none.
         ModelFilter | BranchName => Effects::none(),
+        // The message's source, verbatim (the handoff's first slice).
+        CopyMarkdown(i) => match markdown_source_of(s, i) {
+            Some(source) => Effects::one(Effect::CopyToClipboard(source.to_owned())),
+            None => Effects::none(),
+        },
         // A response or recorded tool call's expand/collapse toggle.
         ExpandToggle(i) => {
             s.transcript.toggle_expand(i);
@@ -1627,6 +1664,24 @@ pub fn handle_modal_input(s: &mut AppState, action: layout::Action, text: &str) 
         _ => return Effects::none(),
     }
     Effects::one(Effect::Repaint)
+}
+
+/// The ORIGINAL source a Copy may put on the clipboard for block `i`:
+/// user messages, steers, and responses (live or final) keep theirs
+/// verbatim. Reasoning, approvals and info lines are not the user's to
+/// copy - and a bad index is `None`, never a panic.
+pub fn markdown_source_of(s: &AppState, i: usize) -> Option<&str> {
+    match s.transcript.blocks().get(i)? {
+        block::ChatBlock::User(t)
+        | block::ChatBlock::Steer(t)
+        | block::ChatBlock::ResponseStreaming(t)
+        | block::ChatBlock::Response { text: t, .. } => Some(t),
+        block::ChatBlock::Reasoning { .. }
+        | block::ChatBlock::ReasoningStreaming { .. }
+        | block::ChatBlock::ToolCall { .. }
+        | block::ChatBlock::Approval { .. }
+        | block::ChatBlock::Info(_) => None,
+    }
 }
 
 /// Cut the active input's text (redirect box or composer) to the clipboard.
@@ -1935,6 +1990,7 @@ mod tests {
         assert_eq!(
             body,
             "hello
+[Copy]
 hi there
 ✓ compacted
 @composer Type a message... (Enter to send, Shift+Enter for newline)
@@ -1966,6 +2022,105 @@ Session statistics unavailable
             transcript_lines(&s).iter().any(|l| l == "[Collapse]"),
             "toggled back to expanded: {:?}",
             transcript_lines(&s)
+        );
+    }
+
+    /// The handoff's first slice, as a sentence: Copy on a message puts
+    /// that message's ORIGINAL source on the clipboard - delimiters,
+    /// fences and all - whatever is drawn, and touches nothing else.
+    #[test]
+    fn copy_markdown_puts_that_blocks_source_on_the_clipboard_verbatim() {
+        let mut s = AppState::default();
+        let source = "Please **copy** this:
+
+```rust
+fn main() {}
+```
+";
+        s.transcript.push(block::ChatBlock::User("older".into()));
+        s.transcript.push(block::ChatBlock::Response {
+            text: source.into(),
+            expanded: false,
+        });
+        s.composer.text = "a draft that must survive".into();
+        let e = handle_action(&mut s, layout::Action::CopyMarkdown(1));
+        let Some(Effect::CopyToClipboard(copied)) = e.iter().next() else {
+            panic!("Copy must copy; got {e:?}")
+        };
+        assert_eq!(copied, source, "the source, not the rendering");
+        assert_eq!(s.composer.text, "a draft that must survive");
+        assert_eq!(
+            s.transcript.blocks()[1],
+            block::ChatBlock::Response {
+                text: source.into(),
+                expanded: false
+            },
+            "the block is untouched"
+        );
+        // An index with no copyable source is a no-op, never a panic.
+        let e = handle_action(&mut s, layout::Action::CopyMarkdown(99));
+        assert!(
+            !e.iter().any(|x| matches!(x, Effect::CopyToClipboard(_))),
+            "{e:?}"
+        );
+    }
+
+    /// A button a scenario wants to click is often the ONLY one with its
+    /// label (the one Approve, the one Collapse) - so "the block that has
+    /// a button labelled X" is the honest question, independent of how
+    /// many blocks precede it.
+    #[test]
+    fn the_block_holding_the_only_button_with_a_label_is_found() {
+        let mut s = AppState::default();
+        s.transcript
+            .push(block::ChatBlock::Info("connected".into()));
+        s.transcript.push(block::ChatBlock::User("please".into()));
+        s.transcript.push(block::ChatBlock::Approval {
+            tool: "rm".into(),
+            arguments: "{}".into(),
+            risk: "high".into(),
+            resolution: block::ApprovalResolution::Pending,
+        });
+        let blocks = layout::blocks(&s);
+        assert_eq!(
+            block_with_button(&blocks, "Approve"),
+            Some(2),
+            "the approval"
+        );
+        assert_eq!(
+            block_with_button(&blocks, "Copy"),
+            Some(1),
+            "the user's Copy"
+        );
+        assert_eq!(block_with_button(&blocks, "Deny"), Some(2));
+        assert_eq!(
+            block_with_button(&blocks, "Collapse"),
+            None,
+            "nothing has one"
+        );
+    }
+
+    /// A per-message Copy button must be findable by LABEL, not by
+    /// ordinal: adding it shifts every later button's ordinal, and the
+    /// scenarios that click Approve or Expand count ordinals.
+    #[test]
+    fn a_button_is_found_by_its_label_among_the_rows() {
+        let mut s = AppState::default();
+        s.transcript.push(block::ChatBlock::User("first".into()));
+        s.transcript.push(block::ChatBlock::Response {
+            text: "a".repeat(13_000),
+            expanded: true,
+        });
+        // The user block is one text row; its Copy button is the next row.
+        let copy = button_row_with_label(&layout::blocks(&s), 0, "Copy")
+            .expect("the user message offers a Copy button");
+        assert_eq!(copy, 1, "rows: {:?}", transcript_rows(&s));
+        let collapse = button_row_with_label(&layout::blocks(&s), 1, "Collapse")
+            .expect("the long response offers Collapse");
+        assert!(collapse > copy, "later blocks sit at later rows");
+        assert!(
+            button_row_with_label(&layout::blocks(&s), 0, "Collapse").is_none(),
+            "a label the block does not have is None"
         );
     }
 

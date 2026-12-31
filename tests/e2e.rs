@@ -276,7 +276,7 @@ fn a_long_response_collapses_and_expands_on_click() {
                 "the Collapse button to scroll into view",
                 support::secs(5),
                 || {
-                    app.transcript_button_rect(0)
+                    app.button_rect_any("Collapse")
                         .filter(|&(_, y, _, h)| y >= 0 && y + h <= client_h)
                 },
             )?;
@@ -291,7 +291,7 @@ fn a_long_response_collapses_and_expands_on_click() {
                 "the Expand button to scroll into view",
                 support::secs(5),
                 || {
-                    app.transcript_button_rect(0)
+                    app.button_rect_any("Expand")
                         .filter(|&(_, y, _, h)| y >= 0 && y + h <= client_h)
                 },
             )?;
@@ -322,8 +322,7 @@ fn a_redirect_button_submits_the_typed_redirect_draft() {
             app.type_text("only the target dir");
             app.sync();
             app.wait_text("> only the target dir")?;
-            // Buttons 0, 1, 2 are Approve, Deny, Redirect.
-            let Some((bx, by, bw, bh)) = app.transcript_button_rect(2) else {
+            let Some((bx, by, bw, bh)) = app.button_rect_any("Redirect") else {
                 panic!("the Redirect button has a rect");
             };
             app.click(bx + bw / 2, by + bh / 2);
@@ -399,15 +398,10 @@ fn an_approval_is_answered_by_clicking_its_button_and_the_turn_resumes() {
             let shown = app.visible_text();
             assert!(shown.contains("[Approve]"), "{shown:?}");
             assert!(shown.contains("[Deny]"), "{shown:?}");
-            // Which flat rows are the buttons? Ask the app, row by row,
-            // until the rect it reports sits on the Approve line - the
-            // harness cannot read D2D pixels, but it can aim by index.
-            // The tool line is row 0 (text), Approve row 1, Deny row 2.
-            // Aim at the FIRST button, top to bottom: Approve (Deny is
-            // the second). A button is one row, so counting buttons is
-            // an honest index - unlike `visible_text`'s lines, where a
-            // wrapped prompt spans several.
-            let Some((x, y, w, h)) = app.transcript_button_rect(0) else {
+            // The harness cannot read D2D pixels, but it can ask the app
+            // where the button labelled Approve was drawn - by label, so
+            // a new button on some other block cannot move it.
+            let Some((x, y, w, h)) = app.button_rect_any("Approve") else {
                 panic!("the Approve button has a rect: {shown:?}");
             };
             app.click(x + w / 2, y + h / 2);
@@ -717,6 +711,58 @@ fn typed_text_reaches_the_composer_and_enter_sends_it() {
                 "the prompt is in the transcript: {shown:?}"
             );
             app.close()?;
+            Ok(())
+        },
+    );
+}
+
+/// The handoff's first slice, on the real window: a message carries a
+/// [Copy] button; clicking it puts that message's ORIGINAL source on the
+/// clipboard - read back from the clipboard itself, not inferred from an
+/// effect - and leaves the draft alone. The button is found by label on
+/// its block, so the scenario cannot be moved by a new button elsewhere.
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn a_messages_copy_button_puts_its_source_on_the_clipboard() {
+    support::run(
+        "copy: clicking [Copy] under a message puts its source on the clipboard",
+        || {
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            // A prompt with Markdown the renderer would restyle: the copy
+            // must be the source, not the drawing.
+            let prompt = "please **copy** this `exactly`";
+            app.type_text(prompt);
+            app.key(0x0D);
+            app.wait_text("The function is empty.")?;
+            app.sync();
+            // Block 0 is the "Connected" info line; the user's message
+            // is block 1. A label it does not have is honestly absent.
+            assert!(
+                app.button_rect(1, "Collapse").is_none(),
+                "a user message has no Collapse button"
+            );
+            let (x, y, w, h) =
+                support::wait_for("the message's [Copy] button", support::secs(5), || {
+                    app.button_rect(1, "Copy")
+                })?;
+            // A fresh draft in the box, which the copy must not disturb,
+            // and an empty clipboard, so the read-back can only be the copy.
+            app.type_text("unsent draft");
+            app.empty_clipboard();
+            app.click(x + w / 2, y + h / 2);
+            app.sync();
+            let copied = app
+                .clipboard_text()
+                .unwrap_or_else(|| panic!("nothing on the clipboard after Copy"));
+            assert_eq!(
+                copied, prompt,
+                "the source, delimiters and all, as Windows stores it"
+            );
+            assert!(
+                app.visible_text().contains("unsent draft"),
+                "the draft survives the copy"
+            );
             Ok(())
         },
     );

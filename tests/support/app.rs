@@ -455,6 +455,35 @@ impl App {
         win::query_transcript_rect(self.hwnd, usize::MAX / 2 + usize::MAX / 4 + n)
     }
 
+    /// The drawn rect of BLOCK `block`'s button labelled `label`, in
+    /// physical pixels. Prefer this over `transcript_button_rect`: a
+    /// scenario that names its button cannot be moved by a new button on
+    /// some other block.
+    pub fn button_rect(&self, block: usize, label: &str) -> Option<(i32, i32, i32, i32)> {
+        win::query_button_rect(self.hwnd, block, label)
+    }
+
+    /// The drawn rect of the FIRST button labelled `label`, anywhere in
+    /// the transcript, in physical pixels - for a label only one block
+    /// has (the one Approve, the one Collapse). Names the button, counts
+    /// nothing.
+    pub fn button_rect_any(&self, label: &str) -> Option<(i32, i32, i32, i32)> {
+        win::query_button_rect(self.hwnd, usize::MAX, label)
+    }
+
+    /// Empty the clipboard before an action whose copy is about to be
+    /// read back - so the read cannot be satisfied by a stale value.
+    pub fn empty_clipboard(&self) {
+        win::empty_clipboard(self.hwnd)
+    }
+
+    /// What the clipboard holds right now, verbatim (CRLF as Windows
+    /// stores it). A scenario that copies must READ IT BACK: an effect
+    /// that was emitted is not text that was pasted.
+    pub fn clipboard_text(&self) -> Option<String> {
+        win::clipboard_text(self.hwnd)
+    }
+
     /// The transcript's total laid-out height, in physical pixels: the
     /// zoom scenario's ruler (bigger type lays the same text out taller).
     pub fn content_height(&self) -> Result<i32> {

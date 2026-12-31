@@ -30,10 +30,10 @@
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, KillTimer,
-    PostQuitMessage, SetWindowLongPtrW, SetWindowTextW, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND,
-    WM_DESTROY, WM_DPICHANGED, WM_GETTEXT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_NCCREATE,
-    WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
+    CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, GetWindowTextW,
+    KillTimer, PostQuitMessage, SetWindowLongPtrW, SetWindowTextW, WM_APP, WM_CHAR, WM_CLOSE,
+    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_GETTEXT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL,
+    WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
 };
 use windows::core::HSTRING;
 
@@ -94,6 +94,14 @@ pub(super) const MSG_QUERY_HEADER_HEIGHT: u32 = WM_APP + 106;
 /// "How tall is the whole transcript, in physical pixels?" - the zoom
 /// scenario's ruler: bigger type lays the same text out taller.
 pub(super) const MSG_QUERY_CONTENT_HEIGHT: u32 = WM_APP + 107;
+
+/// "Where is block `i`'s button labelled LABEL?" - the harness's way to
+/// click a button WITHOUT counting ordinals, so a new button on another
+/// block cannot move what an old scenario clicks. The label travels in
+/// the TITLE, which the harness sets before sending this (the mirror of
+/// MSG_QUERY_TEXT, which answers through the title); `wParam` is the
+/// block. Answered as MSG_QUERY_TRANSCRIPT_RECT is. WM_APP + 108.
+pub(super) const MSG_QUERY_BUTTON_RECT: u32 = WM_APP + 108;
 
 /// The harness's fence. `SendMessage(WM_NULL)` is NOT a fence: a sent
 /// message is dispatched at the target's next queue poll, BEFORE the
@@ -294,6 +302,16 @@ unsafe fn dispatch(
             answer_in_title(hwnd, rect.map_or_else(none_text, rect_text));
             Ok(LRESULT(0))
         }
+        MSG_QUERY_BUTTON_RECT => {
+            // The label is whatever the title says right now; the answer
+            // overwrites it, so it is read BEFORE answering.
+            let label = own_title(hwnd);
+            let rect = bundle(hwnd)
+                .with_bundle(|b| b.renderer.button_rect_px(hwnd, wparam.0, &label))
+                .flatten();
+            answer_in_title(hwnd, rect.map_or_else(none_text, rect_text));
+            Ok(LRESULT(0))
+        }
         MSG_QUERY_COMPOSER_RECT => {
             let rect = bundle(hwnd)
                 .with_bundle(|b| b.renderer.composer_rect_px(hwnd))
@@ -369,6 +387,19 @@ fn answer_in_title(hwnd: HWND, answer: String) {
     // SAFETY: plain Win32 call; the HSTRING lives for the call.
     let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(answer)) };
     bundle(hwnd).with_bundle(|b| b.title_borrowed = true);
+}
+
+/// The window's own title, read back - the channel a harness query
+/// uses for a short argument (a button label) it could not otherwise
+/// pass across the process boundary.
+fn own_title(hwnd: HWND) -> String {
+    // SAFETY: reads this window's title into a buffer we size; the
+    // return value is bounded by the buffer.
+    unsafe {
+        let mut buf = [0u16; 256];
+        let n = GetWindowTextW(hwnd, &mut buf);
+        String::from_utf16_lossy(&buf[..n as usize])
+    }
 }
 
 /// A rect as the harness reads it: "x,y,w,h".

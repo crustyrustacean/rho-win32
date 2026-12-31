@@ -331,6 +331,10 @@ pub(super) struct D2dRenderer {
     /// The transcript's rows as last laid out, block by block, so a
     /// click resolves to the action that was DRAWN - the modal's rule.
     transcript_rows: Vec<app::layout::Row>,
+    /// The same rows, still one list per block - what a by-LABEL button
+    /// lookup walks (`app::button_row_with_label`), since the flat list
+    /// has lost the block boundaries.
+    transcript_blocks: Vec<(app::layout::Frame, Vec<app::layout::Row>)>,
     /// The composer box as last drawn, so a click can be asked whether
     /// it is inside it. `None` before the first layout.
     composer_rect: Option<D2D_RECT_F>,
@@ -456,6 +460,7 @@ impl D2dRenderer {
             modal_card: None,
             modal_rows: Vec::new(),
             transcript_rows: Vec::new(),
+            transcript_blocks: Vec::new(),
             composer_rect: None,
             header_line_h,
             scroll_offset: 0.0,
@@ -1041,6 +1046,7 @@ impl D2dRenderer {
                 row_i += 1;
             }
         }
+        self.transcript_blocks = blocks;
         Ok(())
     }
 
@@ -1493,6 +1499,28 @@ impl D2dRenderer {
             ((r.right - r.left) * sx).round() as i32,
             ((r.bottom - r.top) * sy).round() as i32,
         ))
+    }
+
+    /// The drawn rect of BLOCK `block`'s button labelled `label`, in
+    /// physical client pixels - `transcript_row_rect_px` by label, so a
+    /// scenario never counts button ordinals. `None` when the block has
+    /// no such button (or it is not laid out).
+    pub(super) fn button_rect_px(
+        &self,
+        hwnd: HWND,
+        block: usize,
+        label: &str,
+    ) -> Option<(i32, i32, i32, i32)> {
+        // `usize::MAX` for the block means "whichever block has this
+        // label" - the question a scenario that does not know (or want to
+        // know) the block index is asking.
+        let block = if block == usize::MAX {
+            app::block_with_button(&self.transcript_blocks, label)?
+        } else {
+            block
+        };
+        let row = app::button_row_with_label(&self.transcript_blocks, block, label)?;
+        self.transcript_row_rect_px(hwnd, row)
     }
 
     /// The transcript's scroll offset at the last layout, in DIPs.

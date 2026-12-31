@@ -89,6 +89,8 @@ pub enum Row {
 /// click and routes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    /// Copy the ORIGINAL Markdown source of the block at this index.
+    CopyMarkdown(usize),
     /// Expand/collapse the block at this transcript index.
     ExpandToggle(usize),
     /// Approve, deny or redirect the approval at this index.
@@ -124,7 +126,10 @@ pub fn block_rows(
     redirect_draft: Option<&str>,
 ) -> (Frame, Vec<Row>) {
     match block {
-        ChatBlock::User(text) => (Frame::User, vec![Row::Text(text.clone(), Style::User)]),
+        ChatBlock::User(text) => (
+            Frame::User,
+            vec![Row::Text(text.clone(), Style::User), copy_markdown(index)],
+        ),
         ChatBlock::Steer(text) => (Frame::Steer, vec![Row::Text(text.clone(), Style::Steer)]),
         ChatBlock::Reasoning { text, elapsed_secs } => (
             Frame::None,
@@ -221,6 +226,16 @@ fn markdown_rows(text: &str) -> Vec<Row> {
         rows.push(Row::Text(text.to_owned(), Style::Response));
     }
     rows
+}
+
+/// The per-message Copy button: the handoff's first slice. It copies the
+/// block's source, not what is drawn - so a collapsed or Markdown
+/// response still copies whole.
+fn copy_markdown(index: usize) -> Row {
+    Row::Button {
+        label: "Copy".into(),
+        action: Action::CopyMarkdown(index),
+    }
 }
 
 fn toggle(expanded: bool, index: usize) -> Row {

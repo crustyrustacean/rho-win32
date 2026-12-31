@@ -21,10 +21,22 @@ use windows::Win32::System::Ole::CF_UNICODETEXT;
 struct ClipboardGuard;
 
 impl ClipboardGuard {
+    /// Open the clipboard, retrying briefly. Another process may hold it
+    /// for a few milliseconds - a copy in another window, the harness
+    /// emptying it, a clipboard manager - and `OpenClipboard` fails at
+    /// once rather than waiting. Ten tries over ~100 ms is the idiom;
+    /// past that the clipboard really is busy, and `None` says so.
     fn open(hwnd: HWND) -> Option<Self> {
-        // SAFETY: plain Win32 call; hwnd is a valid window handle.
-        unsafe { OpenClipboard(Some(hwnd)) }.ok()?;
-        Some(Self)
+        for attempt in 0..10 {
+            // SAFETY: plain Win32 call; hwnd is a valid window handle.
+            if unsafe { OpenClipboard(Some(hwnd)) }.is_ok() {
+                return Some(Self);
+            }
+            if attempt < 9 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        None
     }
 }
 

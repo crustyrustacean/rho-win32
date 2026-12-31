@@ -15,8 +15,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID,
     GetWindowThreadProcessId, HWND_TOPMOST, IDCANCEL, IDNO, IDOK, IDYES, IsWindow, IsWindowVisible,
     PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW,
-    SetWindowPos, WM_CHAR, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_SETTEXT,
+    SetWindowPos, SetWindowTextW, WM_CHAR, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_SETTEXT,
 };
 
 /// Once per process, before any window call: per-monitor-v2, the same as
@@ -152,6 +152,7 @@ pub fn query_composer_rect(h: HWND) -> Option<(i32, i32, i32, i32)> {
 pub const MSG_QUERY_TRANSCRIPT_RECT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 105;
 pub const MSG_QUERY_HEADER_HEIGHT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 106;
 pub const MSG_QUERY_CONTENT_HEIGHT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 107;
+pub const MSG_QUERY_BUTTON_RECT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 108;
 
 /// The transcript's total laid-out height, in physical pixels - the
 /// zoom scenario's ruler: bigger type lays the same text out taller.
@@ -172,6 +173,77 @@ pub fn query_header_height(h: HWND) -> Option<i32> {
         let _ = SendMessageW(h, MSG_QUERY_HEADER_HEIGHT, None, None);
     }
     text(h).trim().parse().ok()
+}
+
+/// Empty the clipboard, so that what a scenario reads AFTER an action can
+/// only have come from that action. (A copy test that reads a stale
+/// clipboard passes with the copy sabotaged away - it did.)
+pub fn empty_clipboard(h: HWND) {
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
+    // SAFETY: opened against a live window and closed on every path;
+    // EmptyClipboard is only legal while open, and is called only then.
+    unsafe {
+        if OpenClipboard(Some(h)).is_ok() {
+            let _ = EmptyClipboard();
+            let _ = CloseClipboard();
+        }
+    }
+}
+
+/// What the clipboard holds, as UTF-16 text with line endings left as
+/// Windows stores them (CRLF) - so a scenario can assert on exactly what
+/// another program would paste. `None` when it holds no text.
+pub fn clipboard_text(h: HWND) -> Option<String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    // SAFETY: the clipboard is opened against a live window and closed on
+    // every path; the handle returned by GetClipboardData is borrowed and
+    // not freed, and the slice is bounded by the allocation's own size.
+    unsafe {
+        OpenClipboard(Some(h)).ok()?;
+        let out = (|| {
+            let handle = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
+            let hmem = HGLOBAL(handle.0);
+            let units = (GlobalSize(hmem) / size_of::<u16>()) as usize;
+            if units == 0 {
+                return None;
+            }
+            let ptr = GlobalLock(hmem) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let slice = std::slice::from_raw_parts(ptr, units);
+            let len = slice.iter().position(|&u| u == 0).unwrap_or(units);
+            let text = String::from_utf16_lossy(&slice[..len]);
+            let _ = GlobalUnlock(hmem);
+            Some(text)
+        })();
+        let _ = CloseClipboard();
+        out
+    }
+}
+
+/// The drawn rect of BLOCK `block`'s button whose label is `label`, in
+/// physical client pixels. The label is passed in the window's title,
+/// which the app reads before answering in the same place - so the
+/// answer overwrites the question, and the next `act` restores the real
+/// title. By label, not ordinal: adding a button elsewhere moves nothing.
+pub fn query_button_rect(h: HWND, block: usize, label: &str) -> Option<(i32, i32, i32, i32)> {
+    // SAFETY: a message in the app's own range to a window of any
+    // process; the arm reads the title, answers in it, and returns 0.
+    unsafe {
+        let _ = SetWindowTextW(h, &windows::core::HSTRING::from(label));
+        let _ = SendMessageW(h, MSG_QUERY_BUTTON_RECT, Some(WPARAM(block)), None);
+    }
+    let t = text(h);
+    let mut parts = t.split(',');
+    let mut n = || parts.next().and_then(|p| p.trim().parse::<i32>().ok());
+    match (n(), n(), n(), n()) {
+        (Some(a), Some(b), Some(c), Some(d)) => Some((a, b, c, d)),
+        _ => None,
+    }
 }
 
 /// A transcript row's drawn rect, in physical client pixels:
