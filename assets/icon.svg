@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- rho-win32's icon: rho's own letter, set in a speech bubble.
+       Rust colours: oxide orange over dark umber, a cream glyph.
+       Plain shapes only - no clip, no gradient, every path closed - so
+       any renderer (Chrome, ImageMagick, Explorer's thumbnailer) draws
+       the same thing. icon-small.svg is the 16/24/32 cut of this.
+
+       After editing either SVG:  bash tools/render-icon.sh
+       then cargo build --release to re-embed. Nothing in src/win changes. -->
+
+  <!-- Tile -->
+  <rect x="16" y="16" width="224" height="224" rx="48" fill="#29211B"/>
+
+  <!-- Speech bubble, tail included, one closed path -->
+  <path fill="#E86126" d="M 72 52 H 184 A 28 28 0 0 1 212 80 V 148 A 28 28 0 0 1 184 176 H 150 L 92 214 L 104 176 H 72 A 28 28 0 0 1 44 148 V 80 A 28 28 0 0 1 72 52 Z"/>
+
+  <!-- rho: a crossbar, a bowl, and a leg with a foot, drawn as strokes -->
+  <path fill="none" stroke="#F7F1E5" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"
+        d="M 78 108 H 172 M 88 108 C 88 150 112 168 142 168 M 152 108 V 206"/>
+</svg>
