@@ -371,9 +371,6 @@ pub struct AppState {
     pub modal_sel: Option<usize>,
     /// The model picker's filter, as typed. Cleared when the picker opens.
     pub model_filter: String,
-    /// Context was asked for while the figures were still loading: the
-    /// stats reply opens the native Context dialog instead.
-    pub context_modal_requested: bool,
     /// View > Stats... was asked for: the stats reply opens the native
     /// Session Stats dialog.
     pub stats_dialog_requested: bool,
@@ -429,7 +426,6 @@ impl Default for AppState {
             open_modal: agent::ModalId::None,
             modal_sel: None,
             model_filter: String::new(),
-            context_modal_requested: false,
             stats_dialog_requested: false,
             model_picker_requested: false,
             scroll: layout::Scroll::default(),
@@ -505,11 +501,6 @@ pub enum BranchDialogResult {
 pub struct BranchesDialog {
     pub branches: Vec<agent::BranchEntry>,
 }
-
-/// Action button ids for the Context Management text dialog.
-pub const BTN_CONTEXT_COMPACT: u16 = 301;
-pub const BTN_CONTEXT_CLEAR: u16 = 302;
-pub const BTN_CONTEXT_NEW_SESSION: u16 = 303;
 
 /// What a handler asks the floor to do: an intention, not an action.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1062,42 +1053,48 @@ pub fn handle_modal_key(s: &mut AppState, event: KeyEvent) -> Effects {
 /// What the user asked the app to do, by menu item or accelerator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
+    /// File > New session: starts a fresh session.
+    NewSession,
+    /// File > Open session...: lists; the reply opens the picker.
+    ListSessions,
     /// Close the window, which ends the message loop.
     Exit,
-    /// Model > Choose model...: lists models, opens the picker.
+    /// Edit > Choose model...: lists models, opens the picker.
     ChooseModel,
-    /// Model > Providers...: lists providers; the reply opens the modal.
+    /// Edit > Providers...: lists providers; the reply opens the modal.
     Providers,
-    /// Session > List sessions...: lists; the reply opens the picker.
-    ListSessions,
-    /// Agent > Tools...: lists; the reply opens the inspector.
-    Tools,
-    /// Agent > Branches...: requests the roster with the manager flag.
+    /// Edit > Manage branches...: requests the roster with the manager flag.
     Branches,
-    /// Agent > Abort: stops a running turn.
+    /// Edit > Compact context: compacts the active session context.
+    Compact,
+    /// Edit > Clear context: clears the active session context.
+    Clear,
+    /// Edit > Abort turn: stops a running turn.
     Abort,
-    /// View > Context...: opens, or refreshes and opens on the reply.
-    Context,
-    /// View > Stats...: refreshes the figures and opens.
+    /// View > Session stats...: refreshes the figures and opens.
     Stats,
-    /// Help > Quick reference: opens, sends nothing.
+    /// View > Tools...: lists; the reply opens the inspector.
+    Tools,
+    /// Help > Quick reference...: opens, sends nothing.
     Help,
-    /// Help > About rho: local build information.
+    /// Help > About rho...: local build information.
     About,
 }
 
 impl Command {
     /// Every command, for a harness that mints ids by round trip.
     pub const ALL: &[Command] = &[
+        Command::NewSession,
+        Command::ListSessions,
         Command::Exit,
         Command::ChooseModel,
         Command::Providers,
-        Command::ListSessions,
-        Command::Tools,
         Command::Branches,
+        Command::Compact,
+        Command::Clear,
         Command::Abort,
-        Command::Context,
         Command::Stats,
+        Command::Tools,
         Command::Help,
         Command::About,
     ];
@@ -1119,102 +1116,79 @@ pub struct MenuItem {
     pub command: Command,
 }
 
-/// One top-level menu: a name on the bar, and its items.
+/// One row of a dropdown menu: a clickable command or a horizontal separator.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MenuEntry {
+    Item(MenuItem),
+    Separator,
+}
+
+/// One top-level menu: a name on the bar, and its entries.
 pub struct Menu {
     pub name: &'static str,
-    pub items: &'static [MenuItem],
+    pub items: &'static [MenuEntry],
+}
+
+const fn item(label: &'static str, shortcut: Option<Shortcut>, command: Command) -> MenuEntry {
+    MenuEntry::Item(MenuItem {
+        label,
+        shortcut,
+        command,
+    })
 }
 
 /// The menu bar, as data. Ids are not written here: the floor numbers the
-/// items by position across all menus, flattened in order (`command`
-/// inverts that), so adding an item is data and nothing else moves.
+/// clickable items by position across all menus, flattened in order (`command`
+/// inverts that), skipping separators, so adding an entry is data and nothing
+/// else moves.
 pub const MENUS: &[Menu] = &[
     Menu {
         name: "File",
-        items: &[MenuItem {
-            label: "Exit",
-            shortcut: None,
-            command: Command::Exit,
-        }],
-    },
-    Menu {
-        name: "Session",
-        items: &[MenuItem {
-            label: "List sessions...",
-            shortcut: None,
-            command: Command::ListSessions,
-        }],
-    },
-    Menu {
-        name: "Model",
         items: &[
-            MenuItem {
-                label: "Choose model...",
-                shortcut: None,
-                command: Command::ChooseModel,
-            },
-            MenuItem {
-                label: "Providers...",
-                shortcut: None,
-                command: Command::Providers,
-            },
+            item("New session", None, Command::NewSession),
+            item("Open session...", None, Command::ListSessions),
+            MenuEntry::Separator,
+            item("Exit", None, Command::Exit),
         ],
     },
     Menu {
-        name: "Agent",
+        name: "Edit",
         items: &[
-            MenuItem {
-                label: "Tools...",
-                shortcut: None,
-                command: Command::Tools,
-            },
-            MenuItem {
-                label: "Branches...",
-                shortcut: None,
-                command: Command::Branches,
-            },
-            MenuItem {
-                label: "Abort",
-                shortcut: None,
-                command: Command::Abort,
-            },
+            item("Choose model...", None, Command::ChooseModel),
+            item("Providers...", None, Command::Providers),
+            MenuEntry::Separator,
+            item("Manage branches...", None, Command::Branches),
+            item("Compact context", None, Command::Compact),
+            item("Clear context", None, Command::Clear),
+            MenuEntry::Separator,
+            item("Abort turn", None, Command::Abort),
         ],
     },
     Menu {
         name: "View",
         items: &[
-            MenuItem {
-                label: "Context...",
-                shortcut: None,
-                command: Command::Context,
-            },
-            MenuItem {
-                label: "Stats...",
-                shortcut: None,
-                command: Command::Stats,
-            },
+            item("Session stats...", None, Command::Stats),
+            item("Tools...", None, Command::Tools),
         ],
     },
     Menu {
         name: "Help",
         items: &[
-            MenuItem {
-                label: "Quick reference...",
-                shortcut: None,
-                command: Command::Help,
-            },
-            MenuItem {
-                label: "About rho...",
-                shortcut: None,
-                command: Command::About,
-            },
+            item("Quick reference...", None, Command::Help),
+            MenuEntry::Separator,
+            item("About rho...", None, Command::About),
         ],
     },
 ];
 
-/// Every item on the bar, in id order (ids are this index plus one).
+/// Every clickable item on the bar, in id order (ids are this index plus one).
 pub fn menu_items() -> impl Iterator<Item = &'static MenuItem> {
-    MENUS.iter().flat_map(|m| m.items.iter())
+    MENUS.iter().flat_map(|m| {
+        m.items.iter().filter_map(|e| match e {
+            MenuEntry::Item(it) => Some(it),
+            MenuEntry::Separator => None,
+        })
+    })
 }
 
 /// The command for a menu id. Ids are indices into the flattened [`MENUS`]
@@ -1317,13 +1291,8 @@ pub fn handle_picker_result(s: &mut AppState, kind: PickerKind, value: String) -
 }
 
 /// The user clicked an action button in a native Win32 text dialog.
-pub fn handle_text_dialog_result(s: &mut AppState, button_id: u16) -> Effects {
-    match button_id {
-        BTN_CONTEXT_COMPACT => handle_action(s, layout::Action::Compact),
-        BTN_CONTEXT_CLEAR => handle_action(s, layout::Action::Clear),
-        BTN_CONTEXT_NEW_SESSION => handle_action(s, layout::Action::NewSession),
-        _ => Effects::none(),
-    }
+pub fn handle_text_dialog_result(_s: &mut AppState, _button_id: u16) -> Effects {
+    Effects::none()
 }
 
 /// The user chose an action in the native Win32 Branches dialog.
@@ -1354,6 +1323,7 @@ pub fn handle_modal_input(s: &mut AppState, action: layout::Action, text: &str) 
 pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
     match command {
         Command::Exit => Effects::none(),
+        Command::NewSession => handle_action(s, layout::Action::NewSession),
         Command::ChooseModel => {
             s.model_filter.clear();
             s.model_picker_requested = true;
@@ -1363,6 +1333,8 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
         Command::ListSessions => Effects::one(s.send(rpc::RequestKind::ListSessions)),
         Command::Tools => Effects::one(s.send(rpc::RequestKind::ListTools)),
         Command::Branches => s.request_roster(true),
+        Command::Compact => handle_action(s, layout::Action::Compact),
+        Command::Clear => handle_action(s, layout::Action::Clear),
         Command::Abort => {
             if s.busy {
                 s.abort()
@@ -1373,18 +1345,6 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
         Command::Stats => {
             s.stats_dialog_requested = true;
             s.refresh_stats()
-        }
-        Command::Context => {
-            // The figures in hand: open the native dialog. Still loading:
-            // the stats reply opens it.
-            if s.usage.status == agent::StatsStatus::Loading {
-                s.context_modal_requested = true;
-                s.refresh_stats()
-            } else {
-                Effects::one(Effect::ShowTextDialog(layout::context_dialog(
-                    &s.stats_body,
-                )))
-            }
         }
         Command::Help => Effects::one(Effect::ShowTextDialog(layout::help_dialog())),
         Command::About => Effects::one(Effect::Report(Notice::info(

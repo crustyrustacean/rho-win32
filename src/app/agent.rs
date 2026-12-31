@@ -294,7 +294,6 @@ impl AppState {
                 }
                 RequestKind::GetSessionStats => {
                     self.stats_dialog_requested = false;
-                    self.context_modal_requested = false;
                     self.stats_failed(&error)
                 }
                 // A stale generation is not an error for the user.
@@ -530,14 +529,9 @@ impl AppState {
             util: ju64(Some(&result), "utilizationPercent").min(255) as u8,
         };
         self.stats_body = super::usage::stats_sections(&result, self.usage.expenditure);
-        // Context or Stats asked for: the reply opens the native Win32 dialog.
+        // Stats asked for: the reply opens the native Win32 dialog.
         let mut effects = Effects::one(Effect::Repaint);
-        if self.context_modal_requested {
-            self.context_modal_requested = false;
-            effects.push(Effect::ShowTextDialog(super::layout::context_dialog(
-                &self.stats_body,
-            )));
-        } else if self.stats_dialog_requested {
+        if self.stats_dialog_requested {
             self.stats_dialog_requested = false;
             effects.push(Effect::ShowTextDialog(super::layout::stats_dialog(
                 &self.stats_body,

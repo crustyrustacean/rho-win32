@@ -862,29 +862,6 @@ pub fn stats_dialog(body: &[super::usage::StatSection]) -> super::TextDialog {
     }
 }
 
-/// Build the native Win32 text dialog for `View > Context...`.
-pub fn context_dialog(body: &[super::usage::StatSection]) -> super::TextDialog {
-    super::TextDialog {
-        title: "Context Management".into(),
-        body: format_stats_body(body),
-        monospace: true,
-        buttons: vec![
-            super::DialogButton {
-                id: super::BTN_CONTEXT_COMPACT,
-                label: "Compact".into(),
-            },
-            super::DialogButton {
-                id: super::BTN_CONTEXT_CLEAR,
-                label: "Clear".into(),
-            },
-            super::DialogButton {
-                id: super::BTN_CONTEXT_NEW_SESSION,
-                label: "New Session".into(),
-            },
-        ],
-    }
-}
-
 /// Build the native Win32 text dialog for `Help > Quick reference`.
 pub fn help_dialog() -> super::TextDialog {
     let mut rows = Vec::new();
@@ -930,11 +907,10 @@ fn help_rows(rows: &mut Vec<Row>) {
     let text = "Type a message and press Enter to chat with the agent.
 
 Menu bar:
-  Session — list and resume previous sessions
-  Model — pick a model; see configured providers and their status
-  Agent — inspect registered tool schemas; fork, switch, and label session branches; abort a running turn
-  View — context usage (Compact, Clear, New Session); session stats (usage, tokens, cost); this panel
-  File — exit
+  File — start a new session; open a previous session; exit
+  Edit — choose a model; see providers; manage branches; compact or clear context; abort a running turn
+  View — session stats (usage, tokens, cost); inspect registered tool schemas
+  Help — this quick reference; About rho
 
 Input: Enter sends, Shift+Enter inserts a newline. Escape closes any open panel. When busy, Escape aborts the running turn.
 

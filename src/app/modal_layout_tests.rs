@@ -49,7 +49,12 @@ fn help_is_the_quick_reference_verbatim_with_the_win32_keys() {
     assert!(t.contains("While the agent is working, your message is sent as a mid-turn"));
     // rho-egui's "Menu buttons" are a menu BAR here; the help says so
     // honestly rather than promising buttons that are not drawn.
-    assert!(t.contains("Session — list and resume previous sessions"));
+    assert!(t.contains("File — start a new session; open a previous session; exit"));
+    assert!(t.contains("Edit — choose a model; see providers; manage branches; compact or clear context; abort a running turn"));
+    assert!(
+        t.contains("View — session stats (usage, tokens, cost); inspect registered tool schemas")
+    );
+    assert!(t.contains("Help — this quick reference; About rho"));
     assert!(t.contains("Escape closes any open panel."));
     // And not rho-egui's egui-only affordances:
     assert!(!t.contains("Ctrl+="), "no text-size zoom here yet");

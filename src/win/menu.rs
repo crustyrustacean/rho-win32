@@ -40,7 +40,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     ACCEL, AppendMenuW, CreateAcceleratorTableW, CreateMenu, CreatePopupMenu,
     DestroyAcceleratorTable, DestroyMenu, FCONTROL, FSHIFT, FVIRTKEY, HACCEL, HMENU, MF_POPUP,
-    MF_STRING, SetMenu,
+    MF_SEPARATOR, MF_STRING, SetMenu,
 };
 use windows::core::{HSTRING, Result};
 
@@ -89,15 +89,22 @@ impl Menu {
             let mut next_id = 1usize;
             for menu in app::MENUS {
                 let popup = AutoMenu(CreatePopupMenu()?);
-                for item in menu.items {
-                    let label = match item.shortcut {
-                        // The floor owns the FORMAT of the hint; the app
-                        // owns the words.
-                        Some(s) => format!("{}\t{}", item.label, shortcut_text(s)),
-                        None => item.label.to_owned(),
-                    };
-                    AppendMenuW(popup.0, MF_STRING, next_id, &HSTRING::from(label))?;
-                    next_id += 1;
+                for entry in menu.items {
+                    match entry {
+                        app::MenuEntry::Separator => {
+                            AppendMenuW(popup.0, MF_SEPARATOR, 0, None)?;
+                        }
+                        app::MenuEntry::Item(item) => {
+                            let label = match item.shortcut {
+                                // The floor owns the FORMAT of the hint; the app
+                                // owns the words.
+                                Some(s) => format!("{}	{}", item.label, shortcut_text(s)),
+                                None => item.label.to_owned(),
+                            };
+                            AppendMenuW(popup.0, MF_STRING, next_id, &HSTRING::from(label))?;
+                            next_id += 1;
+                        }
+                    }
                 }
                 // The bar holds the popup. [PAIN] #18: the handle rides in
                 // the usize slot; the label is the last argument.
@@ -188,6 +195,32 @@ mod tests {
                 .map(|e| e.to_string())
                 .unwrap_or_default()
         );
+    }
+
+    #[test]
+    fn separators_render_as_mf_separator_and_skip_command_ids() {
+        // SAFETY: plain Win32 calls on handles built here.
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetMenuItemCount, GetMenuItemInfoW, GetSubMenu, MENUITEMINFOW, MFT_SEPARATOR,
+                MIIM_FTYPE, MIIM_ID,
+            };
+            let menu = Menu::build().unwrap();
+            assert_eq!(GetMenuItemCount(Some(menu.bar.0)), 4);
+            let file = GetSubMenu(menu.bar.0, 0);
+            assert_eq!(GetMenuItemCount(Some(file)), 4);
+            let mut info = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_FTYPE | MIIM_ID,
+                ..Default::default()
+            };
+            GetMenuItemInfoW(file, 2, true, &mut info).unwrap();
+            assert!(info.fType.contains(MFT_SEPARATOR));
+            // Exit sits after the separator but keeps contiguous command id 3.
+            GetMenuItemInfoW(file, 3, true, &mut info).unwrap();
+            assert_eq!(info.wID, 3);
+            assert_eq!(app::command(info.wID as u16), Some(app::Command::Exit));
+        }
     }
 
     #[test]

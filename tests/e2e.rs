@@ -499,7 +499,6 @@ fn the_data_panels_open_from_the_menu_and_show_what_rho_replied() {
                 &["read_file    risk: read", "Read a file", "\"path\""],
             )?;
             check_text_dialog(Command::Stats, "Session Stats", &["$0.0123"])?;
-            check_text_dialog(Command::Context, "Context Management", &["$0.0123"])?;
             check_text_dialog(
                 Command::Help,
                 "Help — rho",
@@ -773,34 +772,14 @@ fn a_prompt_streams_a_whole_turn_into_the_transcript() {
 
 #[test]
 #[ignore = "launches the window; the gate runs it with --ignored"]
-fn context_dialog_action_button_sends_compact_to_rho() {
+fn edit_compact_context_sends_compact_directly_to_rho() {
     support::run(
-        "context: View > Context opens a native Win32 dialog; Compact sends compact to rho",
+        "menu: Edit > Compact context sends compact directly to rho",
         || {
-            use rho_win32::app::{BTN_CONTEXT_COMPACT, Command};
+            use rho_win32::app::Command;
             let app = App::launch_fake(&[])?;
             app.wait_title("Connected")?;
-            let pid = win::pid_of(app.hwnd);
-
-            app.command(id_of(Command::Context));
-            let dlg = support::wait_for(
-                "the native Context Management dialog",
-                support::secs(5),
-                || win::find_by_class(pid, "RhoWin32TextDialog"),
-            )?;
-            assert_eq!(win::text(dlg), "Context Management");
-            let btns = win::buttons(dlg);
-            assert!(
-                btns.iter().any(|(_, t)| t == "Compact")
-                    && btns.iter().any(|(_, t)| t == "Clear")
-                    && btns.iter().any(|(_, t)| t == "New Session")
-                    && btns.iter().any(|(_, t)| t == "Close"),
-                "expected Compact/Clear/New Session/Close: {btns:?}"
-            );
-            win::press(dlg, u32::from(BTN_CONTEXT_COMPACT))?;
-            support::wait_for("dialog to close", support::secs(5), || {
-                win::gone(dlg).then_some(())
-            })?;
+            app.command(id_of(Command::Compact));
             app.wait_text("✓ compacted")?;
             Ok(())
         },

@@ -19,19 +19,25 @@ fn sent(effects: &Effects) -> Vec<&RequestKind> {
 #[test]
 fn every_modal_has_a_menu_command() {
     let commands: Vec<Command> = Command::ALL.to_vec();
+    let top: Vec<&str> = MENUS.iter().map(|m| m.name).collect();
+    assert_eq!(top, vec!["File", "Edit", "View", "Help"]);
     for c in [
+        Command::NewSession,
+        Command::ListSessions,
+        Command::Exit,
         Command::ChooseModel,
         Command::Providers,
-        Command::ListSessions,
-        Command::Tools,
         Command::Branches,
-        Command::Context,
+        Command::Compact,
+        Command::Clear,
+        Command::Abort,
         Command::Stats,
+        Command::Tools,
         Command::Help,
+        Command::About,
     ] {
         assert!(commands.contains(&c), "{c:?} is on a menu");
     }
-    assert!(commands.contains(&Command::Exit));
 }
 
 #[test]
@@ -146,29 +152,27 @@ fn stats_refreshes_then_opens_native_dialog_on_reply() {
 }
 
 #[test]
-fn context_opens_if_the_figures_are_in_hand_else_refreshes_and_opens_on_the_reply() {
+fn new_session_compact_and_clear_commands_send_directly() {
     let mut app = AppState::default();
-    // Loading (a refresh in flight): sets the "wanted" flag and waits for
-    // the reply to open the native dialog.
-    app.usage.status = agent::StatsStatus::Loading;
-    let e = handle_command(&mut app, Command::Context);
-    assert_eq!(sent(&e), vec![&RequestKind::GetSessionStats]);
-    assert_eq!(app.open_modal, ModalId::None);
-    assert!(app.context_modal_requested, "the reply will open it");
-    // The figures in hand: opens native dialog at once, sends nothing.
-    let mut app = AppState::default();
-    app.usage.status = agent::StatsStatus::Available;
-    let e = handle_command(&mut app, Command::Context);
-    assert!(sent(&e).is_empty(), "nothing to fetch");
-    let dlg = e
-        .iter()
-        .find_map(|x| match x {
-            Effect::ShowTextDialog(d) => Some(d),
-            _ => None,
-        })
-        .expect("ShowTextDialog effect");
-    assert_eq!(dlg.title, "Context Management");
-    assert_eq!(dlg.buttons.len(), 3);
+    assert_eq!(
+        sent(&handle_command(&mut app, Command::NewSession)),
+        vec![&RequestKind::NewSession]
+    );
+    assert_eq!(
+        sent(&handle_command(&mut app, Command::Compact)),
+        vec![&RequestKind::Compact]
+    );
+    assert_eq!(
+        sent(&handle_command(&mut app, Command::Clear)),
+        vec![&RequestKind::Clear]
+    );
+    // Labels match the chosen menu wording.
+    let labels: Vec<&str> = menu_items().map(|it| it.label).collect();
+    assert!(labels.contains(&"Manage branches..."));
+    assert!(labels.contains(&"Open session..."));
+    assert!(labels.contains(&"Compact context"));
+    assert!(labels.contains(&"Clear context"));
+    assert!(labels.contains(&"New session"));
 }
 
 #[test]
@@ -187,10 +191,18 @@ fn abort_command_sends_abort_only_while_busy() {
 fn help_menu_ends_with_a_local_about_box() {
     let menu = MENUS.last().unwrap();
     assert_eq!(menu.name, "Help");
-    assert_eq!(menu.items[0].command, Command::Help);
-    assert_eq!(menu.items.len(), 2);
-    assert_eq!(menu.items[1].label, "About rho...");
-    let effects = handle_command(&mut AppState::default(), menu.items[1].command);
+    let items: Vec<&MenuItem> = menu
+        .items
+        .iter()
+        .filter_map(|e| match e {
+            MenuEntry::Item(it) => Some(it),
+            MenuEntry::Separator => None,
+        })
+        .collect();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].command, Command::Help);
+    assert_eq!(items[1].label, "About rho...");
+    let effects = handle_command(&mut AppState::default(), items[1].command);
     let mut iter = effects.iter();
     let Some(Effect::Report(info)) = iter.next() else {
         panic!("expected an About notice");
@@ -437,12 +449,10 @@ fn the_three_lists_are_pure_information_and_change_nothing_else() {
 }
 
 #[test]
-fn a_stats_reply_stores_the_sections_and_opens_context_when_it_was_asked_for() {
+fn a_stats_reply_stores_the_sections_and_opens_stats_when_it_was_asked_for() {
     let mut app = AppState::default();
-    // Asked while loading: the flag is set, the dialog waits.
-    app.usage.status = agent::StatsStatus::Loading;
-    handle_command(&mut app, Command::Context);
-    assert!(app.context_modal_requested);
+    handle_command(&mut app, Command::Stats);
+    assert!(app.stats_dialog_requested);
     let e = reply(
         &mut app,
         json!({"apiUsage":{"totalCost":1.0,"totalInputTokens":100,"requestCount":1},
@@ -455,9 +465,9 @@ fn a_stats_reply_stores_the_sections_and_opens_context_when_it_was_asked_for() {
             Effect::ShowTextDialog(d) => Some(d),
             _ => None,
         })
-        .expect("the reply opened Context Management dialog");
-    assert_eq!(dlg.title, "Context Management");
-    assert!(!app.context_modal_requested, "the flag is spent");
+        .expect("the reply opened Session Stats dialog");
+    assert_eq!(dlg.title, "Session Stats");
+    assert!(!app.stats_dialog_requested, "the flag is spent");
     let titles: Vec<&str> = app.stats_body.iter().map(|s| s.title.as_str()).collect();
     assert_eq!(
         titles.first(),
