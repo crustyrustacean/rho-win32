@@ -35,6 +35,16 @@ pub(super) fn program() -> String {
     std::env::var("RHO_PATH").unwrap_or_else(|_| "rho".to_string())
 }
 
+/// Spawn's command line, as one testable decision: the program, the
+/// consent flag the floor always adds (rho-win32 cannot answer rho's
+/// stdin prompt), then the user's own arguments in the order given.
+pub(super) fn command_line(program: &str, launch_args: &[String]) -> Vec<String> {
+    let mut out = vec![program.to_owned()];
+    out.push("--accept-external-provider".to_owned());
+    out.extend(launch_args.iter().cloned());
+    out
+}
+
 /// A live rho child with its stdin writable and its stdout being read.
 pub(super) struct Rho {
     child: Child,
@@ -52,10 +62,10 @@ impl Drop for Rho {
 impl Rho {
     /// Spawn rho and start the readers. Errors are the OS's words, for the
     /// app to classify into an `Incident`.
-    pub(super) fn spawn(hwnd: HWND) -> std::io::Result<Self> {
-        let program = program();
-        let mut child = Command::new(&program)
-            .arg("--accept-external-provider")
+    pub(super) fn spawn(hwnd: HWND, launch_args: &[String]) -> std::io::Result<Self> {
+        let line = command_line(&program(), launch_args);
+        let mut child = Command::new(&line[0])
+            .args(&line[1..])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -129,5 +139,36 @@ impl Rho {
         // reaps it, and errors only if it was never ours.
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod command_line_tests {
+    use super::*;
+
+    #[test]
+    fn the_command_line_is_program_consent_then_args() {
+        let line = command_line(
+            "rho.exe",
+            &["--compact".to_owned(), "--model".to_owned(), "m".to_owned()],
+        );
+        assert_eq!(
+            line,
+            vec![
+                "rho.exe".to_owned(),
+                "--accept-external-provider".to_owned(),
+                "--compact".to_owned(),
+                "--model".to_owned(),
+                "m".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn no_user_args_is_just_program_and_consent() {
+        assert_eq!(
+            command_line("rho", &[]),
+            vec!["rho".to_owned(), "--accept-external-provider".to_owned()]
+        );
     }
 }

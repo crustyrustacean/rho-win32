@@ -9,5 +9,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() -> rho_win32::Result<()> {
-    rho_win32::win::run(1024, 768, Default::default())
+    // rho's launch arguments, whitelisted by the app (`launch_args_for`):
+    // the session arguments pass through to the rho subprocess; the
+    // refused ones are reported on, not silently dropped.
+    let launch_args = rho_win32::app::launch_args();
+    for refused in &launch_args.refused {
+        eprintln!("rho-win32: not passing {refused} to rho (not a session argument)");
+    }
+    rho_win32::win::run(1024, 768, Default::default(), launch_args)
 }

@@ -54,6 +54,9 @@ mod history_state_tests;
 mod isolation_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod launch_args_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod layout_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -801,6 +804,95 @@ pub fn isolation() -> Isolation {
         &std::env::args().skip(1).collect::<Vec<_>>(),
         std::env::var("RHO_WIN32_ISOLATED").ok().as_deref(),
     )
+}
+
+// ---------------------------------------------------------------------------
+// Launch arguments for rho
+// ---------------------------------------------------------------------------
+
+/// Extra command-line arguments the user asked rho to be started with,
+/// parsed from rho-win32's own command line. This is a WHITELIST, not a
+/// forward-everything: rho-win32 is a conversational frontend, so any
+/// argument that changes what rho IS (a one-shot `--prompt-file`, a
+/// help/version print, `--ephemeral`'s throwaway session) would make the
+/// window a lie. The session arguments - which model, which prompt, which
+/// root, how much context - shape the conversation and are passed through.
+///
+/// `--accept-external-provider` is always appended by the floor itself
+/// (rho-win32 cannot answer rho's stdin consent prompt), so it is not
+/// accepted here; passing it twice is harmless but pointless.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LaunchArgs {
+    /// The passthrough arguments, in the order given.
+    pub args: Vec<String>,
+    /// An argument was refused; the window will say which and why on
+    /// startup, instead of silently ignoring it.
+    pub refused: Vec<String>,
+}
+
+/// One flag with a value that follows it (`--model gpt-5`).
+const VALUE_FLAGS: &[&str] = &[
+    "--model",
+    "-m",
+    "--system",
+    "-s",
+    "--root",
+    "--token-budget",
+    "--session",
+];
+
+/// One standalone flag.
+const BARE_FLAGS: &[&str] = &["--compact"];
+
+/// Parse rho-win32's own arguments into what rho may be started with.
+/// Unknown arguments are refused (named in `refused`), not passed: a
+/// typo must be visible, not silently change rho's behaviour.
+pub fn launch_args_for(argv: &[String]) -> LaunchArgs {
+    let mut out = LaunchArgs::default();
+    let mut i = 0;
+    while i < argv.len() {
+        let arg = argv[i].as_str();
+        // rho-win32's own switches - never forwarded.
+        if arg == "--new" || arg == "--isolated" {
+            i += 1;
+            continue;
+        }
+        if arg == "--help" || arg == "-h" || arg == "--version" || arg == "-V" {
+            out.refused.push(arg.to_owned());
+            i += 1;
+            continue;
+        }
+        if VALUE_FLAGS.contains(&arg) {
+            let Some(value) = argv.get(i + 1) else {
+                out.refused.push(format!("{arg} (no value given)"));
+                break;
+            };
+            out.args.push(arg.to_owned());
+            out.args.push(value.clone());
+            i += 2;
+            continue;
+        }
+        if BARE_FLAGS.contains(&arg) {
+            out.args.push(arg.to_owned());
+            i += 1;
+            continue;
+        }
+        if arg == "--ephemeral" || arg == "--prompt-file" || arg == "--accept-external-provider" {
+            out.refused.push(arg.to_owned());
+            i += 1;
+            continue;
+        }
+        // Anything else - including `=`-joined values, which keep the
+        // whitelist honest by being visibly refused rather than guessed.
+        out.refused.push(arg.to_owned());
+        i += 1;
+    }
+    out
+}
+
+/// rho-win32's own arguments, as the floor reads them.
+pub fn launch_args() -> LaunchArgs {
+    launch_args_for(&std::env::args().skip(1).collect::<Vec<_>>())
 }
 
 // ---------------------------------------------------------------------------

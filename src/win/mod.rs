@@ -67,7 +67,7 @@ use menu::Menu;
 /// One window per call, and the call does not return while it lives. To
 /// change what the app IS, change `app.rs`; to change how it is DRIVEN,
 /// change win/airlock.rs; to change how it is DRAWN, change win/d2d.rs.
-pub fn run(width: i32, height: i32, state: AppState) -> Result<()> {
+pub fn run(width: i32, height: i32, state: AppState, launch_args: app::LaunchArgs) -> Result<()> {
     // One app, one window (win/instance.rs) - unless the launch asked to
     // be isolated (`--new`, or the harness's RHO_WIN32_ISOLATED=1): then
     // this process runs its own window and its own rho, whatever else is
@@ -265,7 +265,7 @@ pub fn run(width: i32, height: i32, state: AppState) -> Result<()> {
         // for the reader threads to post to. The bundle was parked by
         // WM_NCCREATE during CreateWindowExW. The app decides what a
         // failure means (an Incident -> a Notice); the floor classifies.
-        let spawned = rho::Rho::spawn(hwnd);
+        let spawned = rho::Rho::spawn(hwnd, &launch_args.args);
         // Decide INSIDE the borrow, act OUTSIDE it ([PAIN] #3]): `act`
         // sets the title, and SetWindowTextW re-enters WndProc - which
         // re-fetches the bundle. A live `&mut` across that is an alias.
