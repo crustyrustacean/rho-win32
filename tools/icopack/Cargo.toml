@@ -1,0 +1,12 @@
+[package]
+name = "icopack"
+version = "0.0.0"
+edition = "2024"
+
+# A workspace of its own: rho-win32's root Cargo.toml lists tools/icopack in
+# [workspace] exclude, so the app's builds never touch it. The render script
+# is the only thing that builds it.
+[workspace]
+
+[dependencies]
+ico = "0.6"

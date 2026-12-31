@@ -52,3 +52,4 @@ expect_used = "warn"
 
 [workspace]
 members = [".", "fake-rho"]
+exclude = ["tools/icopack"]
