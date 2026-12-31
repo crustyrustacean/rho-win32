@@ -659,9 +659,16 @@ mod tests {
                 };
                 for entry in entries.flatten() {
                     let path = entry.path();
+                    // Any text file, not only .rs: a [PAIN] can be cited in a
+                    // shell script, a comment in an .svg, a .rc - #59 is, and
+                    // this lint did not see it until the row was sabotaged and
+                    // the test stayed green. `target/` is build output.
+                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
                     if path.is_dir() {
-                        stack.push(path);
-                    } else if path.extension().is_some_and(|e| e == "rs") {
+                        if name != "target" {
+                            stack.push(path);
+                        }
+                    } else if std::fs::read_to_string(&path).is_ok() {
                         collect_pains(
                             &std::fs::read_to_string(&path).unwrap_or_default(),
                             &mut cited,

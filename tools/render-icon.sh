@@ -40,7 +40,7 @@ for s in 48 64 256; do render assets/icon.svg        $s "$work/detailed-$s.png";
   "$work/detailed-48.png" "$work/detailed-64.png" "$work/detailed-256.png"
 
 # The look, not just the bytes: a malformed SVG (XML forbids `--` inside a
-# comment) makes Chrome draw its broken-image placeholder, and the packer
+# comment; [PAIN] #59) makes Chrome draw its broken-image placeholder, and the packer
 # packs THAT, at every size, and says nothing. A rendered icon must contain the
 # oxide; a placeholder never does. One pixel of it proves the drawing rendered.
 # Only the six renders: `icopack dump` writes opaque entry-*.png beside them.

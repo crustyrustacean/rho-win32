@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- The app's own icon: rho's letter in a speech bubble, oxide over umber, with
+  the two SVGs committed and a render script that refuses to pack an
+  unrendered one ([PAIN] #59).
+
 ### Fixed
 - The pre-push hook was never installed by a fresh clone - git only looks in
   `.git/hooks`, and nothing said to point it at `.githooks`, so a new
