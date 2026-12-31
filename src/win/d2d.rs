@@ -73,8 +73,8 @@ const INPUT_BASE: usize = usize::MAX / 2 + usize::MAX / 4;
 /// (The page margin is 16; the strip's is a little less, so the title
 /// reads as part of the chrome, not as a block of the transcript.)
 const HEADER_TOP: f32 = 10.0;
-const HEADER_FONT_SIZE: f32 = 18.0;
-const DOC_FONT_SIZE: f32 = 14.0;
+const HEADER_FONT_SIZE: f32 = 16.0;
+const DOC_FONT_SIZE: f32 = 13.5;
 /// The status strip at the bottom of the window, in DIPs.
 const STATUS_HEIGHT: f32 = 24.0;
 const STATUS_FONT_SIZE: f32 = 11.5;
@@ -1125,6 +1125,11 @@ impl D2dRenderer {
             target
                 .rt
                 .FillRectangle(&band(frame_width, 0.0, header_h), &target.header);
+            target.row_ink.SetColor(&color(frame.palette.divider));
+            target.rt.FillRectangle(
+                &band(frame_width, header_h - 1.0, header_h),
+                &target.row_ink,
+            );
             // The canvas: everything between the two strips. Defined
             // once - it is the body's fill and, below, its clip.
             let body = band(frame_width, header_h, composer_top);
@@ -1139,18 +1144,23 @@ impl D2dRenderer {
             for fr in &taken.frame_rects {
                 let fill = frame.palette.frame(fr.fill);
                 if fill.3 > 0 {
-                    target.fill.SetColor(&color(fill));
                     let mut r = fr.rect;
                     r.top += base_y;
                     r.bottom += base_y;
-                    target.rt.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: r,
-                            radiusX: 6.0,
-                            radiusY: 6.0,
-                        },
-                        &target.fill,
-                    );
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: r,
+                        radiusX: 6.0,
+                        radiusY: 6.0,
+                    };
+                    target.fill.SetColor(&color(fill));
+                    target.rt.FillRoundedRectangle(&rr, &target.fill);
+                    let edge = frame.palette.frame_edge(fr.fill);
+                    if edge.3 > 0 {
+                        target.row_ink.SetColor(&color(edge));
+                        target
+                            .rt
+                            .DrawRoundedRectangle(&rr, &target.row_ink, 1.0, None);
+                    }
                 }
             }
             draw_rows(
@@ -1230,7 +1240,16 @@ impl D2dRenderer {
             target.rt.FillRectangle(&composer_band, &target.body);
             let box_rect = composer_box(frame_width, frame_height, composer_top);
             target.fill.SetColor(&color(frame.palette.edge));
-            target.rt.DrawRectangle(&box_rect, &target.fill, 1.0, None);
+            target.rt.DrawRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: box_rect,
+                    radiusX: 4.0,
+                    radiusY: 4.0,
+                },
+                &target.fill,
+                1.0,
+                None,
+            );
             let clip = D2D_RECT_F {
                 top: box_rect.top + COMPOSER_PAD,
                 bottom: box_rect.bottom - COMPOSER_PAD,
@@ -1268,12 +1287,12 @@ impl D2dRenderer {
             target
                 .rt
                 .FillRectangle(&band(frame_width, strip_top, frame_height), &target.header);
-            // The rule: a one-DIP line in the header's text colour, faded
-            // by drawing it with the ink brush at the theme's header_text
-            // - the same edge the header has against the body.
-            target
-                .rt
-                .FillRectangle(&band(frame_width, strip_top, strip_top + 1.0), &target.ink);
+            // A quiet one-DIP divider between the composer band and the status strip.
+            target.row_ink.SetColor(&color(frame.palette.divider));
+            target.rt.FillRectangle(
+                &band(frame_width, strip_top, strip_top + 1.0),
+                &target.row_ink,
+            );
             let mut x = MARGIN;
             for (pane, (pane_w, pane_h)) in taken.status_layouts.iter().zip(&pane_sizes) {
                 if x + pane_w > frame_width - MARGIN {
@@ -1680,10 +1699,17 @@ fn draw_rows(
                     }
                 }
                 RowKind::Button => {
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: r,
+                        radiusX: 4.0,
+                        radiusY: 4.0,
+                    };
                     target.fill.SetColor(&color(paper));
-                    target.rt.FillRectangle(&r, &target.fill);
+                    target.rt.FillRoundedRectangle(&rr, &target.fill);
                     target.row_ink.SetColor(&color(palette.edge));
-                    target.rt.DrawRectangle(&r, &target.row_ink, 1.0, None);
+                    target
+                        .rt
+                        .DrawRoundedRectangle(&rr, &target.row_ink, 1.0, None);
                     if let Some(l) = &row.label {
                         target.row_ink.SetColor(&color(ink));
                         target.rt.DrawTextLayout(
@@ -1699,10 +1725,17 @@ fn draw_rows(
                     }
                 }
                 RowKind::Input => {
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: r,
+                        radiusX: 4.0,
+                        radiusY: 4.0,
+                    };
                     target.fill.SetColor(&color(paper));
-                    target.rt.FillRectangle(&r, &target.fill);
+                    target.rt.FillRoundedRectangle(&rr, &target.fill);
                     target.row_ink.SetColor(&color(palette.edge));
-                    target.rt.DrawRectangle(&r, &target.row_ink, 1.0, None);
+                    target
+                        .rt
+                        .DrawRoundedRectangle(&rr, &target.row_ink, 1.0, None);
                     if let Some(l) = &row.label {
                         target
                             .rt
@@ -2433,7 +2466,7 @@ mod transcript_tests {
         assert!(r.content_height() > 0.0);
         assert_eq!(
             first.right - first.left,
-            400.0 - 2.0 * MARGIN - 2.0 * 8.0,
+            400.0 - 2.0 * MARGIN - 2.0 * app::layout::Metrics::default().padding,
             "text width is the column minus the frame's padding"
         );
     }

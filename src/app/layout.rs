@@ -373,10 +373,10 @@ impl Default for Metrics {
     fn default() -> Self {
         Metrics {
             block_gap: 10.0,
-            row_gap: 3.0,
-            padding: 8.0,
-            button_h: 24.0,
-            input_h: 26.0,
+            row_gap: 4.0,
+            padding: 10.0,
+            button_h: 26.0,
+            input_h: 28.0,
         }
     }
 }
@@ -461,9 +461,13 @@ pub fn place(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
     pub frame: [Rgba; 7],
+    /// Subtle border drawn around each framed card.
+    pub frame_edge: [Rgba; 7],
     pub ink: [Rgba; 9],
     /// A button's border, and an input's.
     pub edge: Rgba,
+    /// Subtle divider line between chrome strips and the body.
+    pub divider: Rgba,
     /// Fenced code block background fill.
     pub code_bg: Rgba,
     /// Inline code background / accent tint.
@@ -475,6 +479,9 @@ pub struct Palette {
 impl Palette {
     pub fn frame(&self, f: Frame) -> Rgba {
         self.frame[f as usize]
+    }
+    pub fn frame_edge(&self, f: Frame) -> Rgba {
+        self.frame_edge[f as usize]
     }
     pub fn ink(&self, s: Style) -> Rgba {
         match s {
@@ -499,25 +506,35 @@ impl Palette {
 pub const DARK_PALETTE: Palette = Palette {
     frame: [
         Rgba(0, 0, 0, 0),            // None
-        Rgba(0x30, 0x30, 0x45, 255), // User   #303045
+        Rgba(0x26, 0x30, 0x42, 255), // User   #263042
         Rgba(0x3a, 0x2a, 0x00, 255), // Steer  #3a2a00
-        Rgba(0x2e, 0x2e, 0x2e, 255), // Tool   #2e2e2e
-        Rgba(0x5f, 0x1a, 0x1a, 255), // ToolFailed #5f1a1a
+        Rgba(0x2a, 0x2a, 0x2a, 255), // Tool   #2a2a2a
+        Rgba(0x4a, 0x1d, 0x1d, 255), // ToolFailed #4a1d1d
         Rgba(0x3a, 0x30, 0x00, 255), // Approval #3a3000
         Rgba(0, 0, 0, 0),            // (unused)
     ],
-    ink: [
-        Rgba(0xdc, 0xdc, 0xdc, 255), // User
-        Rgba(0xea, 0xea, 0xea, 255), // Steer
-        Rgba(0x7a, 0x7a, 0x7a, 255), // Reasoning
-        Rgba(0xea, 0xea, 0xea, 255), // Response
-        Rgba(0xea, 0xea, 0xea, 255), // Tool
-        Rgba(0x9a, 0x9a, 0x9a, 255), // Output
-        Rgba(0x6a, 0x6a, 0x6a, 255), // Info
-        Rgba(0x9a, 0x9a, 0x9a, 255), // Note
-        Rgba(0xea, 0xea, 0xea, 255), // Button
+    frame_edge: [
+        Rgba(0, 0, 0, 0),            // None
+        Rgba(0x36, 0x45, 0x61, 255), // User   #364561
+        Rgba(0x5c, 0x43, 0x00, 255), // Steer  #5c4300
+        Rgba(0x3a, 0x3a, 0x3a, 255), // Tool   #3a3a3a
+        Rgba(0x73, 0x2e, 0x2e, 255), // ToolFailed #732e2e
+        Rgba(0x5e, 0x4e, 0x00, 255), // Approval #5e4e00
+        Rgba(0, 0, 0, 0),            // (unused)
     ],
-    edge: Rgba(0x7a, 0x7a, 0x7a, 255),
+    ink: [
+        Rgba(0xf0, 0xf0, 0xf0, 255), // User
+        Rgba(0xf0, 0xf0, 0xf0, 255), // Steer
+        Rgba(0x8c, 0x8c, 0x8c, 255), // Reasoning
+        Rgba(0xec, 0xec, 0xec, 255), // Response
+        Rgba(0xd6, 0xd6, 0xd6, 255), // Tool
+        Rgba(0xa8, 0xa8, 0xa8, 255), // Output
+        Rgba(0x8c, 0x8c, 0x8c, 255), // Info
+        Rgba(0xa0, 0xa0, 0xa0, 255), // Note
+        Rgba(0xec, 0xec, 0xec, 255), // Button
+    ],
+    edge: Rgba(0x4a, 0x4a, 0x4a, 255),
+    divider: Rgba(0x38, 0x38, 0x38, 255),
     code_bg: Rgba(0x28, 0x28, 0x2d, 255),
     code_inline_bg: Rgba(0x33, 0x33, 0x3a, 255),
     accent: Rgba(0x6e, 0xa8, 0xfe, 255),
@@ -527,27 +544,37 @@ pub const DARK_PALETTE: Palette = Palette {
 pub const LIGHT_PALETTE: Palette = Palette {
     frame: [
         Rgba(0, 0, 0, 0),
-        Rgba(0xdc, 0xe6, 0xf2, 255), // User
-        Rgba(0xf2, 0xe6, 0xdc, 255), // Steer
-        Rgba(0xe6, 0xe6, 0xe6, 255), // Tool
-        Rgba(0xf2, 0xdc, 0xdc, 255), // ToolFailed
-        Rgba(0xf2, 0xe6, 0xdc, 255), // Approval
+        Rgba(0xe2, 0xec, 0xf7, 255), // User
+        Rgba(0xf5, 0xe9, 0xd6, 255), // Steer
+        Rgba(0xe8, 0xe8, 0xe8, 255), // Tool
+        Rgba(0xf7, 0xde, 0xde, 255), // ToolFailed
+        Rgba(0xf7, 0xee, 0xd6, 255), // Approval
+        Rgba(0, 0, 0, 0),
+    ],
+    frame_edge: [
+        Rgba(0, 0, 0, 0),
+        Rgba(0xbc, 0xcf, 0xe6, 255), // User
+        Rgba(0xd9, 0xc2, 0x9c, 255), // Steer
+        Rgba(0xd0, 0xd0, 0xd0, 255), // Tool
+        Rgba(0xd9, 0xa3, 0xa3, 255), // ToolFailed
+        Rgba(0xd9, 0xc2, 0x89, 255), // Approval
         Rgba(0, 0, 0, 0),
     ],
     ink: [
-        Rgba(16, 16, 16, 255),       // User
-        Rgba(16, 16, 16, 255),       // Steer
-        Rgba(0x6a, 0x6a, 0x6a, 255), // Reasoning
-        Rgba(16, 16, 16, 255),       // Response
-        Rgba(16, 16, 16, 255),       // Tool
+        Rgba(20, 20, 20, 255),       // User
+        Rgba(20, 20, 20, 255),       // Steer
+        Rgba(0x64, 0x64, 0x64, 255), // Reasoning
+        Rgba(24, 24, 24, 255),       // Response
+        Rgba(24, 24, 24, 255),       // Tool
         Rgba(0x3a, 0x3a, 0x3a, 255), // Output
-        Rgba(0x6a, 0x6a, 0x6a, 255), // Info
-        Rgba(0x6a, 0x6a, 0x6a, 255), // Note
-        Rgba(16, 16, 16, 255),       // Button
+        Rgba(0x64, 0x64, 0x64, 255), // Info
+        Rgba(0x64, 0x64, 0x64, 255), // Note
+        Rgba(24, 24, 24, 255),       // Button
     ],
-    edge: Rgba(0x9a, 0x9a, 0x9a, 255),
-    code_bg: Rgba(0xf0, 0xf2, 0xf5, 255),
-    code_inline_bg: Rgba(0xe6, 0xe8, 0xec, 255),
+    edge: Rgba(0xc2, 0xc2, 0xc2, 255),
+    divider: Rgba(0xd2, 0xd2, 0xd2, 255),
+    code_bg: Rgba(0xe8, 0xea, 0xee, 255),
+    code_inline_bg: Rgba(0xdf, 0xe2, 0xe8, 255),
     accent: Rgba(0x1f, 0x5f, 0xb8, 255),
 };
 

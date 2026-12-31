@@ -770,3 +770,25 @@ fn main() {}
     );
     assert!(rows.iter().any(|r| matches!(r, Row::Text(_, Style::Rule))));
 }
+
+#[test]
+fn framed_blocks_have_distinct_card_borders_in_both_themes() {
+    for pal in [&super::layout::DARK_PALETTE, &super::layout::LIGHT_PALETTE] {
+        for f in [
+            Frame::User,
+            Frame::Steer,
+            Frame::Tool,
+            Frame::ToolFailed,
+            Frame::Approval,
+        ] {
+            let fill = pal.frame(f);
+            let edge = pal.frame_edge(f);
+            assert!(
+                fill.3 > 0 && edge.3 > 0,
+                "{f:?} should have fill and border"
+            );
+            assert_ne!(fill, edge, "{f:?} border should contrast against its fill");
+        }
+        assert_eq!(pal.frame_edge(Frame::None).3, 0);
+    }
+}
