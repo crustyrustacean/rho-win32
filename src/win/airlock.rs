@@ -91,6 +91,9 @@ pub(super) const MSG_QUERY_COMPOSER_RECT: u32 = WM_APP + 104;
 pub(super) const MSG_QUERY_TRANSCRIPT_RECT: u32 = WM_APP + 105;
 /// "How tall is the header strip?" - the harness probes a pixel in it.
 pub(super) const MSG_QUERY_HEADER_HEIGHT: u32 = WM_APP + 106;
+/// "How tall is the whole transcript, in physical pixels?" - the zoom
+/// scenario's ruler: bigger type lays the same text out taller.
+pub(super) const MSG_QUERY_CONTENT_HEIGHT: u32 = WM_APP + 107;
 
 /// The harness's fence. `SendMessage(WM_NULL)` is NOT a fence: a sent
 /// message is dispatched at the target's next queue poll, BEFORE the
@@ -296,6 +299,14 @@ unsafe fn dispatch(
                 .with_bundle(|b| b.renderer.composer_rect_px(hwnd))
                 .flatten();
             answer_in_title(hwnd, rect.map_or_else(none_text, rect_text));
+            Ok(LRESULT(0))
+        }
+        MSG_QUERY_CONTENT_HEIGHT => {
+            let px = bundle(hwnd).with_bundle(|b| {
+                let scale = 96.0 / b.renderer.dpi(hwnd).0;
+                (b.renderer.content_height() / scale) as i32
+            });
+            answer_in_title(hwnd, px.map_or_else(none_text, |v| v.to_string()));
             Ok(LRESULT(0))
         }
         MSG_FENCE => {

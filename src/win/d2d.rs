@@ -192,6 +192,9 @@ pub(super) struct Frame {
     /// The resolved palette for this frame - the app's color decision,
     /// carried across the boundary as owned data, never a reference.
     theme: Theme,
+    /// The transcript's text scale, in basis points (10_000 = 100%).
+    /// The floor rebuilds its text formats when this changes.
+    font_scale: u16,
     /// The transcript, one entry per block: its frame and its rows.
     transcript: Vec<BlockFrame>,
     /// The transcript's palette, resolved for the theme.
@@ -229,6 +232,7 @@ impl Frame {
             header_text: header_text.encode_utf16().collect(),
             status: status.iter().map(|p| p.encode_utf16().collect()).collect(),
             theme,
+            font_scale: app::FontScale::BASE.basis_points(),
             transcript: Vec::new(),
             palette: *app::layout::palette_for(&theme),
             scroll_offset: 0.0,
@@ -252,6 +256,7 @@ pub(super) fn frame(state: &app::AppState) -> Frame {
             .map(|p| p.encode_utf16().collect())
             .collect(),
         theme: state.theme,
+        font_scale: state.font_scale.basis_points(),
         transcript: app::layout::blocks(state)
             .into_iter()
             .map(|(frame, rows)| BlockFrame { frame, rows })
@@ -302,6 +307,10 @@ pub(super) struct D2dRenderer {
     composer_layout: Option<IDWriteTextLayout>,
     composer_format: IDWriteTextFormat,
     mono_format: IDWriteTextFormat,
+    /// The scale the four text formats were built at, in basis points.
+    /// A `Frame` at a different scale rebuilds them all - the sizes are
+    /// the design sizes times the scale.
+    formats_scale: u16,
     /// One text layout per `Row::Text` of the transcript, in order, and
     /// where every row was placed. Both rebuilt by every `layout()`.
     row_layouts: Vec<IDWriteTextLayout>,
@@ -456,6 +465,7 @@ impl D2dRenderer {
             caret_rect: D2D_RECT_F::default(),
             composer_format,
             mono_format,
+            formats_scale: app::FontScale::BASE.basis_points(),
         })
     }
 
@@ -565,6 +575,18 @@ impl D2dRenderer {
     /// queries against it are the upgrade surface (see the tests).
     pub(super) fn layout(&mut self, frame: &Frame, width_dip: f32, height_dip: f32) -> Result<()> {
         self.scroll_offset = frame.scroll_offset;
+        // A different zoom rebuilds the text formats first: every layout
+        // below is shaped by them. Formats are device-independent, so
+        // they are rebuilt here, not on target recreation.
+        if self.formats_scale != frame.font_scale {
+            let k = f32::from(frame.font_scale) / 10_000.0;
+            self.text_format = make_text_format(&self.dwrite, HEADER_FONT_SIZE * k)?;
+            self.doc_format = make_text_format(&self.dwrite, DOC_FONT_SIZE * k)?;
+            self.status_format = make_text_format(&self.dwrite, STATUS_FONT_SIZE * k)?;
+            self.composer_format = make_text_format(&self.dwrite, COMPOSER_FONT_SIZE * k)?;
+            self.mono_format = make_mono_format(&self.dwrite, (DOC_FONT_SIZE - 1.0) * k)?;
+            self.formats_scale = frame.font_scale;
+        }
         let text_w = (width_dip - 2.0 * MARGIN).max(0.0);
         // SAFETY: plain DWrite calls; factories and formats are live.
         unsafe {

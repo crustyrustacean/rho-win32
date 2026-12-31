@@ -45,6 +45,9 @@ pub mod usage;
 mod composer_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod font_scale_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod history_state_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -313,6 +316,8 @@ pub struct AppState {
     pub theme: Theme,
     /// The window's current DPI (96 = 100%).
     pub dpi: u32,
+    /// The transcript's text scale, chosen from View's zoom commands.
+    pub font_scale: FontScale,
     /// The app's account of the rho subprocess.
     pub connection: Connection,
     /// The requests in flight, by id (`rpc::Pending`): how an answer is
@@ -411,6 +416,7 @@ impl Default for AppState {
             models: Vec::new(),
             busy: false,
             composer: agent::Composer::default(),
+            font_scale: FontScale::default(),
             caret_visible: true,
             working_state: String::new(),
             steer_count: 0,
@@ -752,6 +758,108 @@ pub fn visible_text(s: &AppState) -> String {
 pub struct Point {
     pub x: f32,
     pub y: f32,
+}
+
+// ---------------------------------------------------------------------------
+// Font scale
+// ---------------------------------------------------------------------------
+
+/// The transcript's text scale, chosen from the View > Font menu. A ratio
+/// against the design size (100%), carried as basis points so every step
+/// is exact in integers - `0.85` is 8500, not a float that drifts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FontScale(u16);
+
+impl FontScale {
+    /// The raw basis points (10_000 = 100%). The floor multiplies its
+    /// design sizes by `basis_points / 10_000`.
+    pub fn basis_points(self) -> u16 {
+        self.0
+    }
+}
+
+impl FontScale {
+    pub const BASE: Self = Self(10_000);
+
+    /// Every step the View > Font menu offers, smallest first.
+    pub const STEPS: [Self; 7] = [
+        Self(8500),
+        Self(9250),
+        Self(10_000),
+        Self(11_500),
+        Self(13_000),
+        Self(15_000),
+        Self(17_500),
+    ];
+
+    /// The ratio, e.g. 1.15 for 115%.
+    pub fn ratio(self) -> f32 {
+        f32::from(self.0) / 10_000.0
+    }
+
+    /// The menu's word for this step: "100%" for the base.
+    pub fn label(self) -> String {
+        format!("{}%", self.0 / 100)
+    }
+
+    /// This step's position in [`FontScale::STEPS`], for the check mark.
+    pub fn index(self) -> usize {
+        Self::STEPS.iter().position(|&s| s == self).unwrap_or(2) // the base, if a stale value ever arrives
+    }
+
+    /// The next step up, or `None` at the top.
+    pub fn larger(self) -> Option<Self> {
+        self.index()
+            .checked_add(1)
+            .and_then(|i| Self::STEPS.get(i))
+            .copied()
+    }
+
+    /// The next step down, or `None` at the bottom.
+    pub fn smaller(self) -> Option<Self> {
+        self.index()
+            .checked_sub(1)
+            .and_then(|i| Self::STEPS.get(i))
+            .copied()
+    }
+}
+
+impl Default for FontScale {
+    fn default() -> Self {
+        Self::BASE
+    }
+}
+
+/// Zoom in: the next larger step, or stay (the menu item disables at the
+/// top). Repaints - the floor rebuilds its text formats from the scale.
+pub fn zoom_in(s: &mut AppState) -> Effects {
+    match s.font_scale.larger() {
+        Some(next) => {
+            s.font_scale = next;
+            Effects::one(Effect::Repaint)
+        }
+        None => Effects::none(),
+    }
+}
+
+/// Zoom out: the next smaller step, or stay at the bottom.
+pub fn zoom_out(s: &mut AppState) -> Effects {
+    match s.font_scale.smaller() {
+        Some(next) => {
+            s.font_scale = next;
+            Effects::one(Effect::Repaint)
+        }
+        None => Effects::none(),
+    }
+}
+
+/// Back to 100%.
+pub fn zoom_reset(s: &mut AppState) -> Effects {
+    if s.font_scale == FontScale::BASE {
+        return Effects::none();
+    }
+    s.font_scale = FontScale::BASE;
+    Effects::one(Effect::Repaint)
 }
 
 /// Which modifier keys were down at the moment of an input event.
@@ -1097,6 +1205,12 @@ pub enum Command {
     Clear,
     /// Edit > Abort turn: stops a running turn.
     Abort,
+    /// View > Font > Increase: the next larger transcript text.
+    FontLarger,
+    /// View > Font > Decrease: the next smaller transcript text.
+    FontSmaller,
+    /// View > Font > Reset: back to 100%.
+    FontReset,
     /// View > Session stats...: refreshes the figures and opens.
     Stats,
     /// View > Tools...: lists; the reply opens the inspector.
@@ -1122,6 +1236,9 @@ impl Command {
         Command::Compact,
         Command::Clear,
         Command::Abort,
+        Command::FontLarger,
+        Command::FontSmaller,
+        Command::FontReset,
         Command::Stats,
         Command::Tools,
         Command::Help,
@@ -1224,6 +1341,10 @@ pub const MENUS: &[Menu] = &[
     Menu {
         name: "View",
         items: &[
+            item("Zoom in", None, Command::FontLarger),
+            item("Zoom out", None, Command::FontSmaller),
+            item("Reset zoom", None, Command::FontReset),
+            MenuEntry::Separator,
             item("Session stats...", None, Command::Stats),
             item("Tools...", None, Command::Tools),
         ],
@@ -1487,6 +1608,9 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
                 Effects::none()
             }
         }
+        Command::FontLarger => zoom_in(s),
+        Command::FontSmaller => zoom_out(s),
+        Command::FontReset => zoom_reset(s),
         Command::Stats => {
             s.stats_dialog_requested = true;
             s.refresh_stats()

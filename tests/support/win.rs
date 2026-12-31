@@ -151,6 +151,18 @@ pub fn query_composer_rect(h: HWND) -> Option<(i32, i32, i32, i32)> {
 
 pub const MSG_QUERY_TRANSCRIPT_RECT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 105;
 pub const MSG_QUERY_HEADER_HEIGHT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 106;
+pub const MSG_QUERY_CONTENT_HEIGHT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 107;
+
+/// The transcript's total laid-out height, in physical pixels - the
+/// zoom scenario's ruler: bigger type lays the same text out taller.
+pub fn query_content_height(h: HWND) -> Option<i32> {
+    // SAFETY: a message in the app's own range to a window of any
+    // process; the arm sets the title and returns 0.
+    unsafe {
+        let _ = SendMessageW(h, MSG_QUERY_CONTENT_HEIGHT, None, None);
+    }
+    text(h).trim().parse().ok()
+}
 
 /// The header strip's height in physical pixels, as the app draws it.
 pub fn query_header_height(h: HWND) -> Option<i32> {
@@ -195,7 +207,7 @@ pub const MSG_FENCE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 102
 pub const MSG_QUERY_FENCE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 103;
 
 /// The app's fence count, read now: a SENT query, answered at once.
-fn fence_count(h: HWND) -> u64 {
+pub fn fence_count(h: HWND) -> u64 {
     // SAFETY: messages in the app's own range to a window of any
     // process; the arm sets the title and returns 0.
     unsafe {

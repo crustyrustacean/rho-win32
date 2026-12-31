@@ -444,6 +444,26 @@ impl App {
         win::query_transcript_rect(self.hwnd, usize::MAX / 2 + usize::MAX / 4 + n)
     }
 
+    /// The transcript's total laid-out height, in physical pixels: the
+    /// zoom scenario's ruler (bigger type lays the same text out taller).
+    pub fn content_height(&self) -> Result<i32> {
+        win::query_content_height(self.hwnd)
+            .ok_or_else(|| Failure("the app reports no content height".into()))
+    }
+
+    /// The app's fence count now.
+    pub fn fence(&self) -> Result<u64> {
+        Ok(win::fence_count(self.hwnd))
+    }
+
+    /// Wait until the fence count reaches `at_least` - everything posted
+    /// before it is done.
+    pub fn wait_fence_at_least(&self, at_least: u64) -> Result<()> {
+        wait_for(&format!("the fence to reach {at_least}"), secs(10), || {
+            (win::fence_count(self.hwnd) >= at_least).then_some(())
+        })
+    }
+
     /// How many rows the open modal has, as drawn. Zero with none open.
     pub fn modal_row_count(&self) -> usize {
         win::query_modal_rect(self.hwnd, usize::MAX)

@@ -829,3 +829,47 @@ fn branches_dialog_shows_branches_and_fork_sends_fork_to_rho() {
         },
     );
 }
+
+/// View's zoom commands: the menu fires, the window keeps answering, and
+/// Reset puts 100% back. The proof of "bigger" is geometry: more pixels
+/// per line, so the transcript's total height grows for the same text.
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn view_zoom_grows_the_transcript_and_reset_restores_it() {
+    support::run(
+        "zoom: View > Zoom in makes the transcript taller; Reset zoom restores it",
+        || {
+            use rho_win32::app::Command;
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+
+            // A turn, so there is real text on screen.
+            app.type_text("long");
+            app.key(0x0D); // VK_RETURN
+            app.sync();
+            app.wait_text("word")?;
+
+            let before = app.content_height()?;
+
+            // Each command is a SENT message, so each has been handled
+            // when it returns; the repaint is posted behind it.
+            app.command(id_of(Command::FontLarger));
+            app.command(id_of(Command::FontLarger));
+            app.sync();
+            let after = app.content_height()?;
+            assert!(
+                after > before,
+                "two steps up must lay the same text out taller: {before} -> {after}"
+            );
+
+            app.command(id_of(Command::FontReset));
+            app.sync();
+            let restored = app.content_height()?;
+            assert_eq!(
+                restored, before,
+                "Reset zoom returns to the base layout: {restored} vs {before}"
+            );
+            Ok(())
+        },
+    );
+}
