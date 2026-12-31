@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 use super::block::{ApprovalResolution, ChatBlock, ToolStatus};
+use super::markdown::{self, MdBlock, Span};
 use super::text::{cap_head, cap_head_lines, cap_tail};
 use super::{Rgba, Theme};
 
@@ -40,6 +41,14 @@ pub enum Style {
     Note,
     /// A button's label.
     Button,
+    /// A Markdown heading (`#`..`######`).
+    Heading(u8),
+    /// A Markdown blockquote (`> ...`).
+    Quote,
+    /// A Markdown fenced code block body.
+    CodeBlock,
+    /// A Markdown horizontal rule (`---`).
+    Rule,
 }
 
 /// A framed group of rows - a card in the transcript.
@@ -56,8 +65,14 @@ pub enum Frame {
 /// One thing to draw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
-    /// A run of text in a style.
+    /// A run of plain text in a style.
     Text(String, Style),
+    /// A run of Markdown text with UTF-16 inline formatting spans.
+    RichText {
+        text: String,
+        spans: Vec<Span>,
+        style: Style,
+    },
     /// A button, with the action it performs.
     Button { label: String, action: Action },
     /// A one-line text input: its draft (what the user has typed), the
@@ -125,13 +140,12 @@ pub fn block_rows(
                 Row::Text(cap_tail(text, 4000), Style::Reasoning),
             ],
         ),
-        ChatBlock::ResponseStreaming(text) => (
-            Frame::None,
-            vec![Row::Text(cap_tail(text, RESPONSE_CAP), Style::Response)],
-        ),
+        ChatBlock::ResponseStreaming(text) => {
+            (Frame::None, markdown_rows(&cap_tail(text, RESPONSE_CAP)))
+        }
         ChatBlock::Response { text, expanded } => {
             let (display, can_toggle) = display_of(text, *expanded, RESPONSE_CAP, cap_head_lines);
-            let mut rows = vec![Row::Text(display, Style::Response)];
+            let mut rows = markdown_rows(&display);
             if can_toggle {
                 rows.push(toggle(*expanded, index));
             }
@@ -155,6 +169,58 @@ pub fn block_rows(
             approval_rows(index, tool, arguments, risk, resolution, redirect_draft),
         ),
     }
+}
+
+/// Convert a response's Markdown text into layout [`Row`]s.
+fn markdown_rows(text: &str) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for block in markdown::parse(text) {
+        match block {
+            MdBlock::Heading { level, text } => rows.push(Row::RichText {
+                text: text.text,
+                spans: text.spans,
+                style: Style::Heading(level),
+            }),
+            MdBlock::Paragraph(text) => rows.push(Row::RichText {
+                text: text.text,
+                spans: text.spans,
+                style: Style::Response,
+            }),
+            MdBlock::CodeBlock { lang, code } => {
+                if let Some(lang) = lang {
+                    rows.push(Row::Text(lang, Style::Note));
+                }
+                rows.push(Row::Text(code, Style::CodeBlock));
+            }
+            MdBlock::ListItem { marker, text } => {
+                let shift = marker.encode_utf16().count() as u32;
+                let spans = text
+                    .spans
+                    .into_iter()
+                    .map(|sp| Span {
+                        start: sp.start + shift,
+                        len: sp.len,
+                        kind: sp.kind,
+                    })
+                    .collect();
+                rows.push(Row::RichText {
+                    text: format!("{marker}{}", text.text),
+                    spans,
+                    style: Style::Response,
+                });
+            }
+            MdBlock::BlockQuote(text) => rows.push(Row::RichText {
+                text: text.text,
+                spans: text.spans,
+                style: Style::Quote,
+            }),
+            MdBlock::Rule => rows.push(Row::Text(String::new(), Style::Rule)),
+        }
+    }
+    if rows.is_empty() && !text.is_empty() {
+        rows.push(Row::Text(text.to_owned(), Style::Response));
+    }
+    rows
 }
 
 fn toggle(expanded: bool, index: usize) -> Row {
@@ -366,7 +432,7 @@ pub fn place(
                 line_top = y;
             }
             let height = match row {
-                Row::Text(_, _) => h.next().copied().unwrap_or(0.0),
+                Row::Text(_, _) | Row::RichText { .. } => h.next().copied().unwrap_or(0.0),
                 Row::Button { .. } => m.button_h,
                 Row::Input { .. } => m.input_h,
             };
@@ -398,6 +464,12 @@ pub struct Palette {
     pub ink: [Rgba; 9],
     /// A button's border, and an input's.
     pub edge: Rgba,
+    /// Fenced code block background fill.
+    pub code_bg: Rgba,
+    /// Inline code background / accent tint.
+    pub code_inline_bg: Rgba,
+    /// Accent colour for links and blockquote bars.
+    pub accent: Rgba,
 }
 
 impl Palette {
@@ -405,7 +477,21 @@ impl Palette {
         self.frame[f as usize]
     }
     pub fn ink(&self, s: Style) -> Rgba {
-        self.ink[s as usize]
+        match s {
+            Style::User => self.ink[0],
+            Style::Steer => self.ink[1],
+            Style::Reasoning => self.ink[2],
+            Style::Response => self.ink[3],
+            Style::Tool => self.ink[4],
+            Style::Output => self.ink[5],
+            Style::Info => self.ink[6],
+            Style::Note => self.ink[7],
+            Style::Button => self.ink[8],
+            Style::Heading(_) => self.ink[3],
+            Style::Quote => self.ink[5],
+            Style::CodeBlock => self.ink[3],
+            Style::Rule => self.edge,
+        }
     }
 }
 
@@ -432,6 +518,9 @@ pub const DARK_PALETTE: Palette = Palette {
         Rgba(0xea, 0xea, 0xea, 255), // Button
     ],
     edge: Rgba(0x7a, 0x7a, 0x7a, 255),
+    code_bg: Rgba(0x28, 0x28, 0x2d, 255),
+    code_inline_bg: Rgba(0x33, 0x33, 0x3a, 255),
+    accent: Rgba(0x6e, 0xa8, 0xfe, 255),
 };
 
 /// The same roles, lightened for the light theme.
@@ -457,6 +546,9 @@ pub const LIGHT_PALETTE: Palette = Palette {
         Rgba(16, 16, 16, 255),       // Button
     ],
     edge: Rgba(0x9a, 0x9a, 0x9a, 255),
+    code_bg: Rgba(0xf0, 0xf2, 0xf5, 255),
+    code_inline_bg: Rgba(0xe6, 0xe8, 0xec, 255),
+    accent: Rgba(0x1f, 0x5f, 0xb8, 255),
 };
 
 /// The palette for a theme.
@@ -869,7 +961,7 @@ pub fn help_dialog() -> super::TextDialog {
     let body = rows
         .into_iter()
         .filter_map(|r| match r {
-            Row::Text(t, _) => Some(t),
+            Row::Text(t, _) | Row::RichText { text: t, .. } => Some(t),
             _ => None,
         })
         .collect::<Vec<_>>()

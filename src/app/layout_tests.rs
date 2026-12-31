@@ -391,7 +391,7 @@ fn long_text_offers_expand_and_collapse_but_short_text_does_not() {
         "{rows:?}"
     );
     assert!(
-        matches!(&rows[0], Row::Text(t, Style::Response) if t.contains("more chars")),
+        rows.iter().any(|r| matches!(r, Row::Text(t, _) | Row::RichText { text: t, .. } if t.contains("more chars"))),
         "collapsed shows the head with a note: {rows:?}"
     );
     let expanded = ChatBlock::Response {
@@ -723,4 +723,50 @@ fn the_modal_card_is_centred_capped_and_inside_the_viewport() {
     // A tiny viewport never yields a negative size.
     let r = modal_card(900.0, 200.0, 10.0, 10.0);
     assert!(r.2 >= 0.0 && r.3 >= 0.0, "{r:?}");
+}
+
+#[test]
+fn response_blocks_emit_markdown_rows_for_headings_lists_and_code() {
+    let md = "# Summary
+
+Use **bold** and `code`.
+
+```rust
+fn main() {}
+```
+
+- one
+
+> note
+
+---";
+    let (_, rows) = block_rows(
+        0,
+        &ChatBlock::Response {
+            text: md.into(),
+            expanded: true,
+        },
+        None,
+    );
+    assert!(rows.iter().any(
+        |r| matches!(r, Row::RichText { text, style: Style::Heading(1), .. } if text == "Summary")
+    ));
+    assert!(rows.iter().any(|r| matches!(r, Row::RichText { text, spans, style: Style::Response } if text == "Use bold and code." && spans.len() == 2)));
+    assert!(
+        rows.iter()
+            .any(|r| matches!(r, Row::Text(t, Style::Note) if t == "rust"))
+    );
+    assert!(
+        rows.iter()
+            .any(|r| matches!(r, Row::Text(t, Style::CodeBlock) if t == "fn main() {}"))
+    );
+    assert!(rows.iter().any(
+        |r| matches!(r, Row::RichText { text, style: Style::Response, .. } if text == "• one")
+    ));
+    assert!(
+        rows.iter().any(
+            |r| matches!(r, Row::RichText { text, style: Style::Quote, .. } if text == "note")
+        )
+    );
+    assert!(rows.iter().any(|r| matches!(r, Row::Text(_, Style::Rule))));
 }

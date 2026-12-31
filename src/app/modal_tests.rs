@@ -526,7 +526,12 @@ fn selectable(s: &AppState) -> Vec<usize> {
         .1
         .iter()
         .enumerate()
-        .filter(|(_, r)| !matches!(r, crate::app::layout::Row::Text(..)))
+        .filter(|(_, r)| {
+            !matches!(
+                r,
+                crate::app::layout::Row::Text(..) | crate::app::layout::Row::RichText { .. }
+            )
+        })
         .map(|(i, _)| i)
         .collect()
 }
