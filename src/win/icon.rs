@@ -19,10 +19,9 @@
 // 16px entry is drawn bold because a 16px title bar is where the icon
 // is seen most.
 //
-// THE ICON HERE IS A PLACEHOLDER - a dashed frame and a pencil, on
-// purpose. To make the app yours: replace assets/icon.svg (48px and up)
-// and assets/icon-small.svg (16-32px) with your own drawings, run
-// `bash tools/render-icon.sh`, rebuild. Nothing in this file changes.
+// The drawing is a lowercase rho in a speech bubble. To change it, edit
+// assets/icon.svg (48px and up) and assets/icon-small.svg (16-32px),
+// run `bash tools/render-icon.sh`, then rebuild. The loader stays the same.
 //
 // [PAIN] #47: LoadImageW's `name` is a PCWSTR, but for a resource
 // made from an integer ID it is MAKEINTRESOURCE(i) - the integer AS the

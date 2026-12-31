@@ -5,7 +5,7 @@
 #   assets/icon.svg        the detailed drawing  -> 48 / 64 / 256
 #   assets/icon-small.svg  the small drawing     -> 16 / 24 / 32
 #
-# Headless Chrome rasterises the SVGs (no ImageMagick needed), and a
+# Headless Chrome rasterises the SVGs; ImageMagick checks the renders, and a
 # throwaway crate (tools/icopack) packs the PNGs into one multi-image
 # .ico. Run from the repo root after editing either SVG:
 #
@@ -34,15 +34,10 @@ HTML
 for s in 16 24 32;  do render assets/icon-small.svg $s "$work/small-$s.png"; done
 for s in 48 64 256; do render assets/icon.svg        $s "$work/detailed-$s.png"; done
 
-(cd tools/icopack && cargo build --release -q)
-./tools/icopack/target/release/icopack.exe pack assets/icon.ico \
-  "$work/small-16.png" "$work/small-24.png" "$work/small-32.png" \
-  "$work/detailed-48.png" "$work/detailed-64.png" "$work/detailed-256.png"
-
 # The look, not just the bytes: a malformed SVG (XML forbids `--` inside a
 # comment; [PAIN] #59) makes Chrome draw its broken-image placeholder, and the packer
 # packs THAT, at every size, and says nothing. A rendered icon must contain the
-# oxide; a placeholder never does. One pixel of it proves the drawing rendered.
+# oxide; this catches a placeholder, but does not prove the drawing is correct.
 # Only the six renders: `icopack dump` writes opaque entry-*.png beside them.
 for png in "$work"/small-{16,24,32}.png "$work"/detailed-{48,64,256}.png; do
   # A rendered icon is transparent at its corner (the tile is rounded) and
@@ -53,5 +48,10 @@ for png in "$work"/small-{16,24,32}.png "$work"/detailed-{48,64,256}.png; do
   [ "$corner" = 0 ] || { echo "$png: opaque at the corner; the SVG did not render (malformed?)" >&2; exit 1; }
   [ "$oxide" -gt 0 ] || { echo "$png: no oxide pixel; the SVG did not render (malformed?)" >&2; exit 1; }
 done
+
+(cd tools/icopack && cargo build --release -q)
+./tools/icopack/target/release/icopack.exe pack assets/icon.ico \
+  "$work/small-16.png" "$work/small-24.png" "$work/small-32.png" \
+  "$work/detailed-48.png" "$work/detailed-64.png" "$work/detailed-256.png"
 
 echo "Rebuild (cargo build --release) to re-embed."

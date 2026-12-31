@@ -142,7 +142,7 @@ pub fn run(width: i32, height: i32, state: AppState) -> Result<()> {
             // [PAIN] #9: a resource ID (IDC_ARROW is a MAKEINTRESOURCE) that
             // the type system calls a wide string.
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            // The icon (win/icon.rs), a placeholder until you replace it.
+            // The application icon (win/icon.rs), loaded at two sizes.
             // hIcon is the 32px one (Alt-Tab, taskbar); hIconSm the 16px
             // one (title bar, menu) - each from its own entry in the .ico,
             // never scaled. [PAIN] #47 is the MAKEINTRESOURCE trick, kept

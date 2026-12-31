@@ -56,6 +56,44 @@ fn the_header_and_status_strips_are_drawn_in_the_palettes_chrome_colour() {
     );
 }
 
+/// The class icon is what Windows uses for the title bar and taskbar.
+/// A lowercase rho has a descender on its LEFT; the previous mark put
+/// it on the right and did not read as the Greek letter.
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn window_class_icons_show_rho_with_a_left_descender() {
+    support::run(
+        "icon: both class icons draw rho with its descender on the left",
+        || {
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            for small in [true, false] {
+                let icon = win::draw_class_icon(app.hwnd, small)?;
+                let count_cream = |left, right| {
+                    (182..205)
+                        .flat_map(|y| (left..right).map(move |x| (x, y)))
+                        .filter(|&(x, y)| {
+                            let (r, g, b) = icon.rgb(x, y);
+                            r > 190 && g > 180 && b > 160
+                        })
+                        .count()
+                };
+                let left = count_cream(70, 106);
+                let right = count_cream(145, 180);
+                assert!(
+                    left > 80,
+                    "small={small}: rho's left descender is missing ({left} pixels)"
+                );
+                assert!(
+                    right < 30,
+                    "small={small}: unexpected right descender ({right} pixels)"
+                );
+            }
+            Ok(())
+        },
+    );
+}
+
 #[test]
 #[ignore = "launches the window; the gate runs it with --ignored"]
 fn model_picker_opens_a_native_win32_dialog_and_sets_the_chosen_model() {

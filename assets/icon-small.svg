@@ -1,8 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <!-- rho-win32's icon at 16/24/32: the same tile and bubble as icon.svg,
-       with the rho reduced to what survives the pixel grid - no crossbar
-       (it merges into the bowl at 16), a shorter foot, and every stroke
-       thick enough to own a whole pixel row. See icon.svg for the loop. -->
+  <!-- rho-win32's icon at 16/24/32: the same lowercase rho, with a
+       slightly thicker stroke for legibility at title-bar size. -->
 
   <!-- Tile: slightly tighter radius so corners do not look clipped -->
   <rect x="16" y="16" width="224" height="224" rx="44" fill="#29211B"/>
@@ -10,7 +8,7 @@
   <!-- Speech bubble -->
   <path fill="#E86126" d="M 64 52 H 192 A 28 28 0 0 1 220 80 V 148 A 28 28 0 0 1 192 176 H 150 L 92 214 L 104 176 H 64 A 28 28 0 0 1 36 148 V 80 A 28 28 0 0 1 64 52 Z"/>
 
-  <!-- rho: bowl and leg only -->
-  <path fill="none" stroke="#F7F1E5" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"
-        d="M 72 104 H 168 M 84 104 C 84 148 108 168 140 168 M 150 104 V 196"/>
+  <!-- Lowercase rho: a rounded bowl and its left descender. -->
+  <path fill="none" stroke="#F7F1E5" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"
+        d="M 88 198 V 112 C 88 87 102 73 126 73 C 150 73 164 88 164 110 C 164 132 150 146 127 146 C 109 146 96 137 88 123"/>
 </svg>

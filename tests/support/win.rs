@@ -1009,6 +1009,94 @@ pub fn class_icons(h: HWND) -> (isize, isize) {
     }
 }
 
+/// Draw a window class icon into a bitmap so scenarios can inspect the
+/// actual resource Windows loaded, rather than only checking its handle.
+pub fn draw_class_icon(h: HWND, small: bool) -> super::app::Result<Bitmap> {
+    use super::app::Failure;
+    use windows::Win32::Graphics::Gdi::{
+        BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, HICON};
+    const SIZE: i32 = 256;
+    let (large, little) = class_icons(h);
+    let icon = if small { little } else { large };
+    if icon == 0 {
+        return Err(Failure("window class has no icon".into()));
+    }
+    // SAFETY: the class icon is borrowed from a live window, and the DC and
+    // bitmap are released after drawing, including when drawing fails.
+    unsafe {
+        let screen = GetDC(Some(h));
+        if screen.is_invalid() {
+            return Err(Failure("GetDC for icon failed".into()));
+        }
+        let dc = CreateCompatibleDC(Some(screen));
+        if dc.is_invalid() {
+            ReleaseDC(Some(h), screen);
+            return Err(Failure("CreateCompatibleDC for icon failed".into()));
+        }
+        let bmp = CreateCompatibleBitmap(screen, SIZE, SIZE);
+        if bmp.is_invalid() {
+            let _ = DeleteDC(dc);
+            ReleaseDC(Some(h), screen);
+            return Err(Failure("CreateCompatibleBitmap for icon failed".into()));
+        }
+        let old = SelectObject(dc, bmp.into());
+        if old.is_invalid() {
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(dc);
+            ReleaseDC(Some(h), screen);
+            return Err(Failure("SelectObject for icon failed".into()));
+        }
+        let drawn = DrawIconEx(
+            dc,
+            0,
+            0,
+            HICON(icon as *mut _),
+            SIZE,
+            SIZE,
+            0,
+            None,
+            DI_NORMAL,
+        );
+        SelectObject(dc, old);
+        let mut bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: SIZE,
+                biHeight: -SIZE,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut px = vec![0; (SIZE * SIZE * 4) as usize];
+        let lines = GetDIBits(
+            dc,
+            bmp,
+            0,
+            SIZE as u32,
+            Some(px.as_mut_ptr().cast()),
+            &mut bi,
+            DIB_RGB_COLORS,
+        );
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(Some(h), screen);
+        drawn.map_err(|e| Failure(format!("DrawIconEx: {e}")))?;
+        if lines != SIZE {
+            return Err(Failure("GetDIBits for icon failed".into()));
+        }
+        Ok(Bitmap {
+            w: SIZE,
+            h: SIZE,
+            px,
+        })
+    }
+}
+
 /// The system's own default icon (`IDI_APPLICATION`, loaded with no
 /// instance): what a class shows when its icon load failed and fell
 /// back. A class icon equal to this is "not ours".

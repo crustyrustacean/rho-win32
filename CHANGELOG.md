@@ -11,6 +11,8 @@ All notable changes to this project are documented here. The format follows
   unrendered one ([PAIN] #59).
 
 ### Fixed
+- The icon now shows a clean lowercase Greek rho, with its descender on
+  the left; the render script validates output before replacing the icon.
 - The pre-push hook was never installed by a fresh clone - git only looks in
   `.git/hooks`, and nothing said to point it at `.githooks`, so a new
   checkout pushed with no gate. *Getting started* now carries the one-time
