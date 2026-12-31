@@ -5,6 +5,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
+The app gains its own rho-inspired icon and a reproducible icon pipeline.
+
 ### Added
 - The app's own icon: rho's letter in a speech bubble, oxide over umber, with
   the two SVGs committed and a render script that refuses to pack an
