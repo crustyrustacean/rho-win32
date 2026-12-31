@@ -5,6 +5,27 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-31
+
+Font zoom, isolated launches, and rho launch arguments.
+
+### Added
+- `View > Zoom in` / `Zoom out` / `Reset zoom`: a seven-step font ladder
+  (85% to 175%) over every text in the window, decided in the app layer
+  (`FontScale`, exact basis points) and applied by the floor rebuilding
+  its DirectWrite formats.
+- Isolated launches: `rho-win32 --new` (or `--isolated`, or
+  `RHO_WIN32_ISOLATED=1`) runs as an independent process with its own
+  window and its own rho subprocess instead of the single-instance
+  handoff. The e2e harness launches isolated by default, so the gate can
+  run beside a rho-win32 in use.
+- Whitelisted rho launch arguments: `--model`/`-m`, `--system`/`-s`,
+  `--root`, `--token-budget`, `--session`, and `--compact` pass through
+  to the rho subprocess in order; `--ephemeral`, `--prompt-file`,
+  `-h`/`--help`/`-V`/`--version`, and `--accept-external-provider` are
+  refused by name, as is any unknown word (a typo is visible, not a
+  silent behaviour change).
+
 ## [0.4.0] - 2026-12-31
 
 Rebuilt menu bar, Markdown rendering, visual polish, and Win32 clipboard integration.
