@@ -5,6 +5,30 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
+Rebuilt menu bar, Markdown rendering, visual polish, and Win32 clipboard integration.
+
+### Added
+- Pure CommonMark-subset Markdown parser (`src/app/markdown.rs`) with UTF-16 span
+  ranges and DirectWrite rich-text rendering for headings, bold, italic,
+  bold+italic, inline monospace code, strikethrough, links, fenced code blocks,
+  lists, blockquotes, and horizontal rules.
+- Win32 clipboard integration (`src/win/clipboard.rs`) with `Edit > Cut/Copy/Paste`
+  and `Ctrl+X`/`Ctrl+C`/`Ctrl+V` support for the composer, redirect box, and
+  modal inputs (with copy fallback to the latest transcript message/output).
+- Menu separators as data (`MenuEntry::Separator` rendered via `MF_SEPARATOR`)
+  while keeping command IDs contiguous.
+
+### Changed
+- Rebuilt the menu bar from six menus into `File`, `Edit`, `View`, and `Help`.
+  Inlined `New session`, `Compact context`, and `Clear context` directly into the
+  menus (dropping the redundant Context dialog), and renamed `Branches...` to
+  `Manage branches...`.
+- Updated dark and light palettes, card borders (`frame_edge`), chrome dividers
+  (`divider`), rounded composer/button/input corners, spacing, and typography to
+  match the iterated mockup.
+
 ## [0.3.0] - 2026-12-31
 
 The app gains its own rho-inspired icon and a reproducible icon pipeline.
