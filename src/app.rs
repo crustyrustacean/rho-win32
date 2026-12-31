@@ -51,6 +51,9 @@ mod font_scale_tests;
 mod history_state_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod isolation_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod layout_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -758,6 +761,46 @@ pub fn visible_text(s: &AppState) -> String {
 pub struct Point {
     pub x: f32,
     pub y: f32,
+}
+
+// ---------------------------------------------------------------------------
+// Isolation
+// ---------------------------------------------------------------------------
+
+/// Whether this launch joins the single-instance handoff or runs as its
+/// own process. The default is shared - a second launch from Explorer
+/// means "show me the window I already have". `--new` (or the harness's
+/// `RHO_WIN32_ISOLATED=1`) means "a second, independent app": its own
+/// window, its own rho subprocess, nothing shared but the exe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Isolation {
+    /// Hand off to the running instance and exit (the default).
+    Shared,
+    /// Run as an independent process, even if one is already running.
+    Isolated,
+}
+
+/// The decision, pure: `--new` or `--isolated` among the arguments, or
+/// exactly `RHO_WIN32_ISOLATED=1` in the environment. Any other spelling
+/// is ignored - the same rule `software_rendering_for` keeps, because a
+/// half-recognised switch is a bug waiting for a user.
+pub fn isolation_for(args: &[String], env: Option<&str>) -> Isolation {
+    let flagged = args.iter().any(|a| a == "--new" || a == "--isolated");
+    let envged = env == Some("1");
+    if flagged || envged {
+        Isolation::Isolated
+    } else {
+        Isolation::Shared
+    }
+}
+
+/// The launch's isolation, as the floor reads it: the process's own
+/// arguments, and the one environment switch.
+pub fn isolation() -> Isolation {
+    isolation_for(
+        &std::env::args().skip(1).collect::<Vec<_>>(),
+        std::env::var("RHO_WIN32_ISOLATED").ok().as_deref(),
+    )
 }
 
 // ---------------------------------------------------------------------------

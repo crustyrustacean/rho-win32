@@ -85,8 +85,9 @@ pub const CLASS: &str = "RhoWin32";
 /// alive, so a failing scenario never leaves a window behind.
 pub struct App {
     child: Child,
-    /// Read by the dialog scenarios (which `#32770` is ours).
-    pid: u32,
+    /// Read by the dialog scenarios (which `#32770` is ours) and by the
+    /// isolation scenario (two processes, proved).
+    pub pid: u32,
     pub hwnd: HWND,
 }
 
@@ -204,6 +205,16 @@ impl App {
         // VIDEO_TDR_FAILURE bugcheck, and the machine rebooted. A test
         // may not do that. The same Direct2D, the same pixels, no GPU.
         cmd.env("RHO_WIN32_SOFTWARE", "1");
+        // Every harness launch is isolated: the app under test must make
+        // its own window and its own rho, not hand off to a rho-win32 the
+        // developer is using - which, before this, would have swallowed
+        // the launch and failed the scenario while stealing their window.
+        // The harness launches isolated BY DEFAULT; a scenario that
+        // tests the shared handoff passes RHO_WIN32_ISOLATED=0 and wins
+        // (an explicit env always overrides this default).
+        if !env.iter().any(|(k, _)| *k == "RHO_WIN32_ISOLATED") {
+            cmd.env("RHO_WIN32_ISOLATED", "1");
+        }
         for (k, v) in env {
             cmd.env(k, v);
         }

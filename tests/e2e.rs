@@ -873,3 +873,90 @@ fn view_zoom_grows_the_transcript_and_reset_restores_it() {
         },
     );
 }
+
+/// A launch with `--new` runs as its own process even while another
+/// instance holds the mutex: two windows, two rho children, one exe -
+/// which is also how the harness can run beside a developer's own app.
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn an_isolated_launch_runs_beside_a_running_instance() {
+    support::run(
+        "isolate: a first instance runs; a --new launch makes a SECOND window; both connect",
+        || {
+            let first = App::launch_fake(&[])?;
+            first.wait_title("Connected")?;
+
+            let second = App::launch_fake(&[std::ffi::OsStr::new("--new")])?;
+            second.wait_title("Connected")?;
+
+            // Two processes, two windows, both answering as themselves.
+            assert_ne!(first.pid, second.pid, "two processes");
+            assert_ne!(first.hwnd.0, second.hwnd.0, "two windows");
+
+            // The second window is the one --new made, not the first's
+            // found by class: its pid owns it.
+            let owned = win::find_by_class(second.pid, support::app::CLASS);
+            assert_eq!(
+                owned,
+                Some(second.hwnd),
+                "the isolated window belongs to the isolated process"
+            );
+
+            // And the second instance drives its own rho: type into IT,
+            // and ITS transcript answers.
+            second.type_text("long");
+            second.key(0x0D); // VK_RETURN
+            second.sync();
+            second.wait_text("word")?;
+            Ok(())
+        },
+    );
+}
+
+/// A plain second launch - no `--new` - still hands off: no second
+/// window, and the existing one is brought forward. The default, kept.
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn a_plain_second_launch_hands_off_and_makes_no_window() {
+    support::run(
+        "isolate: without --new, a second launch exits and the first keeps its window",
+        || {
+            // The FIRST must be a shared launch - the harness defaults to
+            // isolated, and an isolated first holds no mutex, so a plain
+            // second would become a First itself and make its own window.
+            // This scenario tests the shared path, so it passes =0 to win
+            // (an explicit env always overrides the harness default).
+            let fake = support::fake_rho()?.to_string_lossy().into_owned();
+            let first = App::launch_with(&[], &[("RHO_PATH", &fake), ("RHO_WIN32_ISOLATED", "0")])?;
+            first.wait_title("Connected")?;
+
+            // The second must also launch shared - second_instance copies
+            // no env - so it claims the mutex the first holds, becomes a
+            // Second, hands off, and exits.
+            let mut second = first.second_instance(&[])?;
+
+            // The second process exits on its own (handoff, then quit).
+            let start = std::time::Instant::now();
+            loop {
+                match second.0.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if start.elapsed() < std::time::Duration::from_secs(10) => {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    Ok(None) => {
+                        return Err(support::app::Failure(
+                            "the second launch did not exit".into(),
+                        ));
+                    }
+                    Err(e) => {
+                        return Err(support::app::Failure(format!("waiting on the second: {e}")));
+                    }
+                }
+            }
+
+            // The first is still alive and answering as itself.
+            first.wait_title("Connected")?;
+            Ok(())
+        },
+    );
+}

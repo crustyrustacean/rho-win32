@@ -68,23 +68,30 @@ use menu::Menu;
 /// change what the app IS, change `app.rs`; to change how it is DRIVEN,
 /// change win/airlock.rs; to change how it is DRAWN, change win/d2d.rs.
 pub fn run(width: i32, height: i32, state: AppState) -> Result<()> {
-    // One app, one window (win/instance.rs). If another instance is
-    // already running, this process hands it the launch path and exits
-    // without ever making a window. The mutex is held by the `first`
-    // binding for the life of this function - i.e. of the process.
-    let first = match instance::claim() {
-        instance::Claim::First(guard) => Some(guard),
-        instance::Claim::Second => {
-            // The handoff finds the first instance's window by class and
-            // brings it forward. If it cannot - the first instance is
-            // mid-startup and has no window yet, or is mid-shutdown and
-            // just lost it - the only sane answer is to BE the app.
-            // [PAIN] #44: handoff returns a bool for exactly this.
-            if instance::handoff() {
-                return Ok(());
+    // One app, one window (win/instance.rs) - unless the launch asked to
+    // be isolated (`--new`, or the harness's RHO_WIN32_ISOLATED=1): then
+    // this process runs its own window and its own rho, whatever else is
+    // running. The decision is the app's; the floor only obeys.
+    let first = if app::isolation() == app::Isolation::Isolated {
+        // Isolated: no mutex is claimed and none is needed - nothing is
+        // shared. `None` keeps the binding's shape; it holds nothing.
+        None
+    } else {
+        match instance::claim() {
+            // First: the guard is the mutex, held for the process's life.
+            instance::Claim::First(guard) => Some(guard),
+            // Second: hand the first instance's window forward and exit.
+            // If it cannot - the first instance is mid-startup and has no
+            // window yet, or is mid-shutdown and just lost it - the only
+            // sane answer is to BE the app. [PAIN] #44: handoff returns a
+            // bool for exactly this.
+            instance::Claim::Second => {
+                if instance::handoff() {
+                    return Ok(());
+                }
+                eprintln!("single instance: no window to hand off to; running as the app");
+                None
             }
-            eprintln!("single instance: no window to hand off to; running as the app");
-            None
         }
     };
     // Held, not dropped, until `run` returns - i.e. for the process's life.

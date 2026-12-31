@@ -77,7 +77,8 @@ impl Drop for MutexGuard {
     }
 }
 
-/// Call before anything else in `run()`.
+/// Call before anything else in `run()` - unless the launch is isolated,
+/// which claims nothing at all (`run` decides, and skips this call).
 pub fn claim() -> Claim {
     // SAFETY: plain Win32 call; no security attributes; not initially owned
     // (ownership is not what is being asked - existence is).
