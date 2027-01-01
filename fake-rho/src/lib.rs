@@ -8,7 +8,11 @@
 //! What it answers, and what it volunteers:
 //!
 //!   on start        -> `ready`
-//!   getState        -> model, provider, cwd
+//!   getState        -> model, provider, cwd; with RHO_FAKE_IMPORT=1 the
+//!                     `sessionTransfer` feature and a 16 MiB limit too
+//!   importSession    -> (only with RHO_FAKE_IMPORT=1) a new copy; an
+//!                     archive whose text contains "bad" is refused with
+//!                     a record number, as the real rho refuses one
 //!   listModels      -> two models, one current
 //!   getSessionStats -> a priced, complete expenditure
 //!   listBranches    -> one active branch
@@ -64,6 +68,15 @@ pub const APPROVAL_RESUME: &[&str] = &[
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Replier {
     paused_at_approval: bool,
+    /// Paths of copies this fake has "imported", listed by `listSessions`
+    /// after the two scripted ones - as the real rho lists a new copy.
+    imported: Vec<String>,
+}
+
+/// Whether this fake advertises `sessionTransfer`: the harness sets
+/// `RHO_FAKE_IMPORT=1` to stand in for a rho new enough to import.
+pub fn import_capable() -> bool {
+    std::env::var_os("RHO_FAKE_IMPORT").is_some_and(|v| !v.is_empty())
 }
 
 /// Answer one request line, with the state an approval turn needs.
@@ -98,6 +111,15 @@ pub fn reply_with(state: &mut Replier, line: &str) -> Option<Vec<String>> {
         out.extend(APPROVAL_RESUME.iter().map(|s| (*s).to_owned()));
         return Some(out);
     }
+    if method == "importSession" {
+        let replies = import_reply(id, line);
+        if !replies[0].contains("error") {
+            state
+                .imported
+                .push("C:/fake/store/1798752839_feedface.jsonl".into());
+        }
+        return Some(replies);
+    }
     if method == "abort" {
         state.paused_at_approval = false;
         return Some(vec![
@@ -105,7 +127,7 @@ pub fn reply_with(state: &mut Replier, line: &str) -> Option<Vec<String>> {
             r#"{"jsonrpc":"2.0","method":"state/change","params":{"state":"idle"}}"#.to_owned(),
         ]);
     }
-    Some(reply_for(id, &method, line))
+    Some(reply_for(state, id, &method, line))
 }
 
 /// Answer one request line, stateless. `None` for a line that is not
@@ -116,10 +138,39 @@ pub fn reply(line: &str) -> Option<Vec<String>> {
 }
 
 /// The stateless answers, by id and method.
-fn reply_for(id: u64, method: &str, _line: &str) -> Vec<String> {
+/// The import answer. Only a rho that advertises the feature has the
+/// method: otherwise it is "method not found", as an old rho would say.
+/// An archive with "bad" in it is refused naming a record; any other is
+/// a new copy at a fresh path, which the next `listSessions` lists.
+fn import_reply(id: u64, line: &str) -> Vec<String> {
+    if !import_capable() {
+        return vec![json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"method not found: importSession"}}).to_string()];
+    }
+    let text = serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|v| {
+            v.get("params")
+                .and_then(|p| p.get("jsonl"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    if text.contains("bad") {
+        return vec![json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"invalid session archive: record 4 is not a session record"}}).to_string()];
+    }
+    vec![json!({"jsonrpc":"2.0","id":id,"result":{"sessionId":"feedface","path":"C:/fake/store/1798752839_feedface.jsonl","entryCount":142}}).to_string()]
+}
+
+fn reply_for(state: &Replier, id: u64, method: &str, _line: &str) -> Vec<String> {
     let result = match method {
         "getState" => {
-            json!({"model":"mock-model","provider":"mock","cwd":"C:/fake","contextWindow":200_000,"estimatedUsed":8_000,"utilizationPercent":4})
+            let mut state = json!({"model":"mock-model","provider":"mock","cwd":"C:/fake","contextWindow":200_000,"estimatedUsed":8_000,"utilizationPercent":4});
+            // An import-capable rho, when the harness asks for one.
+            if import_capable() {
+                state["features"] = json!({"sessionTransfer": true});
+                state["limits"] = json!({"maxImportBytes": 16 * 1024 * 1024});
+            }
+            state
         }
         "listModels" => {
             json!({"models":[{"id":"mock-model","provider":"mock"},{"id":"other","provider":"mock"}]})
@@ -136,10 +187,18 @@ fn reply_for(id: u64, method: &str, _line: &str) -> Vec<String> {
             {"name":"mock","isExternal":true,"reachable":true,"active":true},
             {"name":"offline","isExternal":false,"reachable":false,"active":false}
         ]}),
-        "listSessions" => json!({"sessions":[
-            {"path":"C:/sessions/s1.jsonl","mtimeSecs":1_700_000_000,"sizeKb":12,"entryCount":40},
-            {"path":"C:/sessions/s2.jsonl","mtimeSecs":1_600_000_000,"sizeKb":4,"entryCount":3}
-        ]}),
+        "listSessions" => {
+            let mut sessions = vec![
+                json!({"path":"C:/sessions/s1.jsonl","mtimeSecs":1_700_000_000,"sizeKb":12,"entryCount":40}),
+                json!({"path":"C:/sessions/s2.jsonl","mtimeSecs":1_600_000_000,"sizeKb":4,"entryCount":3}),
+            ];
+            sessions.extend(
+                state.imported.iter().map(
+                    |p| json!({"path":p,"mtimeSecs":1_700_000_001,"sizeKb":4,"entryCount":142}),
+                ),
+            );
+            json!({ "sessions": sessions })
+        }
         "listTools" => json!({"tools":[
             {"name":"read_file","description":"Read a file","risk":"read","parameters":{
                 "type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}

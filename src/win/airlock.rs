@@ -43,6 +43,7 @@ use super::bridge;
 use super::clipboard;
 use super::d2d::D2dRenderer;
 use super::dialog;
+use super::import;
 use super::menu::Menu;
 use super::message;
 use super::paint;
@@ -954,6 +955,30 @@ fn execute_one(hwnd: HWND, effect: Effect) {
             if let Some(text) = clipboard::read_text(hwnd) {
                 decide(hwnd, |s| app::handle_paste(s, &text));
             }
+        }
+        // Import session, in three steps: each a modal on the floor's side
+        // and a pure handler on the app's ([PAIN] #20/#21: the dialogs
+        // pump messages, so everything crossing is owned data).
+        Effect::PickImportFile => {
+            let chosen = dialog::choose_open_file(hwnd, app::IMPORT_FILTERS)
+                .map(|path| (path.display().to_string(), import::size_of(&path)));
+            decide(hwnd, |s| match &chosen {
+                Some((path, size)) => app::handle_import_file_chosen(s, path.clone(), *size),
+                None => Effects::none(),
+            });
+        }
+        Effect::ConfirmImport { notice, path } => {
+            let yes = matches!(message::ask(hwnd, &notice), message::Answer::Yes);
+            decide(hwnd, |s| app::handle_import_confirmed(s, path.clone(), yes));
+        }
+        Effect::ReadImportFile { path } => {
+            // Bounded by the limit rho advertised: a file that grew between
+            // the pick and the read still cannot balloon the read.
+            let limit = bundle(hwnd).read(|s| s.max_import_bytes).flatten();
+            let text = import::read_archive(std::path::Path::new(&path), limit);
+            decide(hwnd, |s| {
+                app::handle_import_file_read(s, path.clone(), text)
+            });
         }
     }
 }

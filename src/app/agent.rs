@@ -317,6 +317,17 @@ impl AppState {
                     )));
                     Effects::one(Effect::Repaint)
                 }
+                // rho refused the archive. Said as a box, not only a
+                // transcript line: the operator just came through two
+                // dialogs, and a line under the composer is easy to miss.
+                // The copy was never published, so there is no list to
+                // refresh and nothing to select.
+                RequestKind::ImportSession { .. } => {
+                    Effects::one(Effect::Report(super::Notice::error(
+                        "Import session",
+                        format!("rho refused the archive: {error}"),
+                    )))
+                }
                 _ => {
                     self.push_block(ChatBlock::Info(format!(
                         "⚠ {} failed: {error}",
@@ -496,6 +507,7 @@ impl AppState {
             RequestKind::SetModel { .. } => self.on_set_model(result),
             RequestKind::ListProviders => self.on_list_providers(result),
             RequestKind::ListSessions => self.on_list_sessions(result),
+            RequestKind::ImportSession { .. } => self.on_import_session(result),
             RequestKind::ListTools => self.on_list_tools(result),
             RequestKind::GetHistory { generation, cursor } => {
                 self.on_get_history(generation, cursor, result)
@@ -632,7 +644,33 @@ impl AppState {
         self.current_model = jstr(Some(&result), "model");
         self.current_cwd = jstr(Some(&result), "cwd");
         self.current_provider = jstr(Some(&result), "provider");
+        // Import is offered only when rho says it can: the feature flag
+        // and the limit are both additive fields an older rho omits, and
+        // missing reads as unavailable. Re-read on every state: a model
+        // or backend switch can change what the server supports.
+        self.max_import_bytes = result
+            .get("features")
+            .and_then(|f| f.get("sessionTransfer"))
+            .and_then(Value::as_bool)
+            .filter(|&yes| yes)
+            .and_then(|_| result.get("limits"))
+            .and_then(|l| l.get("maxImportBytes"))
+            .and_then(Value::as_u64);
         Effects::one(Effect::Repaint)
+    }
+
+    /// rho imported the archive: say so, refresh the list, and remember
+    /// the copy so the list reply opens the picker with it selected. The
+    /// copy is NOT resumed here - Resume is the operator's press.
+    fn on_import_session(&mut self, result: Value) -> Effects {
+        let session_id = jstr(Some(&result), "sessionId");
+        let path = jstr(Some(&result), "path");
+        let entries = ju64(Some(&result), "entryCount");
+        self.push_block(ChatBlock::Info(format!(
+            "Session {session_id} imported as a new copy ({entries} entries)."
+        )));
+        self.import_selection = Some(path);
+        Effects::one(self.send(RequestKind::ListSessions))
     }
 
     /// Sorted by provider then id. A pending Choose model opens the
@@ -782,15 +820,22 @@ impl AppState {
                     label: super::layout::format_session_row(e, now),
                     value: e.path.clone(),
                 })
-                .collect();
+                .collect::<Vec<_>>();
             self.sessions = sessions;
+            // A just-imported copy is the selected row, wherever it lands
+            // in the newest-first order; consumed here, before `items` moves.
+            let selected = self
+                .import_selection
+                .take()
+                .and_then(|path| items.iter().position(|i| i.value == path))
+                .unwrap_or(0);
             Effects::one(Effect::ShowPicker(super::Picker {
                 kind: super::PickerKind::ResumeSession,
                 title: "Resume Session".into(),
                 prompt: "Modified     Entries      Size   Session".into(),
                 ok_label: Some("Resume".into()),
                 items,
-                selected: Some(0),
+                selected: Some(selected),
             }))
         }
     }

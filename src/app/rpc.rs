@@ -62,6 +62,13 @@ pub enum RequestKind {
     ResumeSession {
         path: String,
     },
+    /// Import a JSONL archive as a NEW local copy for this project. The
+    /// whole archive travels as one string; rho owns parsing and the store.
+    /// Advertised by `getState.features.sessionTransfer` - an older rho
+    /// answers "method not found", so the app asks before offering.
+    ImportSession {
+        jsonl: String,
+    },
     ListTools,
     Compact,
     Clear,
@@ -103,6 +110,7 @@ impl RequestKind {
             Self::ListSessions => ("listSessions", json!({})),
             Self::SetModel { model } => ("setModel", json!({ "model": model })),
             Self::ResumeSession { path } => ("resumeSession", json!({ "path": path })),
+            Self::ImportSession { jsonl } => ("importSession", json!({ "jsonl": jsonl })),
             Self::ListTools => ("listTools", json!({})),
             Self::Compact => ("compact", json!({})),
             Self::Clear => ("clear", json!({})),

@@ -244,6 +244,73 @@ fn session_menu_opens_a_native_win32_dialog_and_resumes_the_chosen_session() {
 
 #[test]
 #[ignore = "launches the window; the gate runs it with --ignored"]
+fn import_session_is_refused_by_an_old_rho_with_a_box_that_says_why() {
+    support::run(
+        "import: File > Import session on a rho without sessionTransfer is refused in a box that names the reason",
+        || {
+            use rho_win32::app::Command;
+
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            let pid = win::pid_of(app.hwnd);
+
+            app.command(id_of(Command::ImportSession));
+            let box_ = support::wait_for("the refusal box", support::secs(5), || {
+                win::dialogs(pid).into_iter().next()
+            })?;
+            assert_eq!(win::text(box_), "Import session");
+            let body = win::dialog_text(box_);
+            assert!(body.contains("newer rho"), "the box says which rho: {body}");
+            win::press_only_button(box_)?;
+            support::wait_for("the box to close", support::secs(5), || {
+                win::gone(box_).then_some(())
+            })?;
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn import_session_on_a_capable_rho_opens_the_native_file_dialog() {
+    support::run(
+        "import: File > Import session on a rho with sessionTransfer opens the common file dialog, and Escape cancels",
+        || {
+            use rho_win32::app::Command;
+
+            let fake = support::fake_rho()?;
+            let fake = fake.to_string_lossy().into_owned();
+            let app = App::launch_with(&[], &[("RHO_PATH", &fake), ("RHO_FAKE_IMPORT", "1")])?;
+            app.wait_title("Connected")?;
+            let pid = win::pid_of(app.hwnd);
+
+            app.command(id_of(Command::ImportSession));
+            // The common dialog is a `#32770` titled "Open".
+            let dlg = support::wait_for("the common Open dialog", support::secs(5), || {
+                win::dialogs(pid)
+                    .into_iter()
+                    .find(|h| win::text(*h) == "Open")
+            })?;
+            // Cancel (WM_CLOSE is the X and Escape to a common dialog): no
+            // confirmation, no request sent.
+            win::close(dlg);
+            support::wait_for("the file dialog to close", support::secs(5), || {
+                win::gone(dlg).then_some(())
+            })?;
+            // A negative: "no box follows a cancel" needs time, so a sleep.
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            assert!(
+                win::dialogs(pid).is_empty(),
+                "no box after a cancel: {:?}",
+                win::dialogs(pid)
+            );
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
 fn escape_aborts_a_running_turn() {
     support::run(
         "abort: while a turn is running, Escape sends abort and returns the composer to idle",

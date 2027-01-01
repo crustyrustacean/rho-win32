@@ -5,6 +5,31 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+Session import: a conversation from another project becomes a new, independent
+copy in this one, and the window's own words say what happened to it.
+
+### Added
+
+- **File > Import session...** opens the common file dialog for a rho
+  session archive (`.jsonl`), asks the operator to confirm the trusted
+  copy - the original is untouched; the copy keeps the conversation, every
+  branch and its usage history, and gets a new session id - and sends the
+  archive to rho as `importSession`. On success the session list refreshes
+  and the copy is the selected row; it is **not** resumed (open it from
+  File > Open session...). The feature is offered only when rho advertises
+  `features.sessionTransfer` in `getState`, and a file larger than
+  `limits.maxImportBytes` is refused before any confirmation. While a turn
+  is running the command is refused. A refusal from rho (a corrupt archive,
+  a record number) is a box, not only a transcript line.
+- `Notice::warning` - the first warnings in the app: the import refusals
+  and the trusted-copy question.
+- `win/import.rs`: a bounded file read (never a truncated Ok) and the
+  file's size, so the floor owns the filesystem facts and the app only
+  decides.
+- `fake-rho` understands `importSession` when `RHO_FAKE_IMPORT=1` is set:
+  it advertises the feature, makes a copy, lists it, and refuses an
+  archive containing "bad" with a record number.
+
 ## [0.6.0] - 2027-01-01
 
 The transcript becomes selectable, every message carries its source, and a

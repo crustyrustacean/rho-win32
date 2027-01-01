@@ -26,6 +26,7 @@ mod clipboard;
 mod d2d;
 mod dialog;
 mod icon;
+mod import;
 mod instance;
 mod menu;
 mod message;

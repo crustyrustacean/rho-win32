@@ -11,6 +11,8 @@
 // Public API:
 //
 //   pick(owner, &Picker) -> Option<String>
+//   choose_open_file(owner, &FileFilter) -> Option<PathBuf>
+//                    the common Open dialog; None when cancelled
 //
 // [PAIN] #20/#21: this runs a nested modal message loop while up, so the
 // caller must hold NO borrow into AppState across `pick`. Everything it
@@ -26,6 +28,9 @@ use windows::Win32::Graphics::Gdi::{
     OUT_DEFAULT_PRECIS,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -41,9 +46,66 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_NCDESTROY, WM_SETFONT, WNDCLASS_STYLES, WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD,
     WS_HSCROLL, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
-use crate::app::{BranchDialogResult, BranchesDialog, Picker, TextDialog};
+use crate::app::{BranchDialogResult, BranchesDialog, FileFilter, Picker, TextDialog};
+
+/// The file buffer the common dialog writes into. Wide characters; the
+/// dialog fails outright if the path does not fit, so it is generous.
+const MAX_PATH_UNITS: usize = 32 * 1024;
+
+/// Shows the common Open dialog for one file type, and returns the path.
+///
+/// `None` is a cancel. The dialog's own failure is also `None`, logged -
+/// FALSE is both "cancelled" and "failed", and `CommDlgExtendedError`
+/// tells them apart ([PAIN] #54's lesson: ask the API, never guess).
+///
+/// [PAIN] #19: the filter is ONE string with a double null terminator -
+/// "Label", NUL, "*.jsonl", NUL, NUL - a pair of (description, pattern),
+/// and a single-NUL-terminated string silently truncates the list. `w!`
+/// cannot express embedded nulls, so the buffer is built from the app's
+/// data.
+/// [PAIN] #20: the dialog is MODAL and pumps messages; nothing may be
+/// borrowed across this call.
+pub(super) fn choose_open_file(owner: HWND, filters: &[FileFilter]) -> Option<std::path::PathBuf> {
+    // [PAIN] #19: each (label, pattern) pair NUL-terminated, then one more
+    // NUL to end the list. Built unit by unit; `w!` cannot express the nulls.
+    let mut buffer: Vec<u16> = Vec::new();
+    for f in filters {
+        buffer.extend(f.label.encode_utf16());
+        buffer.push(0);
+        buffer.extend(f.pattern.encode_utf16());
+        buffer.push(0);
+    }
+    buffer.push(0);
+    let mut file = vec![0u16; MAX_PATH_UNITS];
+    let mut ofn = OPENFILENAMEW {
+        // [PAIN] #19: the dialog versions by this size; it must be exact.
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: PCWSTR::from_raw(buffer.as_ptr()),
+        lpstrFile: PWSTR::from_raw(file.as_mut_ptr()),
+        nMaxFile: MAX_PATH_UNITS as u32,
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    // SAFETY: `ofn` is fully initialised and correctly sized, and every
+    // pointer in it outlives the call. The dialog pumps messages
+    // ([PAIN] #20]); nothing is borrowed across it.
+    let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    if !ok.as_bool() {
+        // SAFETY: plain query, no arguments.
+        let err = unsafe { windows::Win32::UI::Controls::Dialogs::CommDlgExtendedError() };
+        if err.0 != 0 {
+            eprintln!("file dialog failed: CommDlgExtendedError = {:#x}", err.0);
+        }
+        return None;
+    }
+    let len = file.iter().position(|&u| u == 0).unwrap_or(file.len());
+    Some(std::path::PathBuf::from(String::from_utf16_lossy(
+        &file[..len],
+    )))
+}
 
 /// The registered Win32 window classes for modal dialogs.
 /// Shared with the e2e harness by spelling.

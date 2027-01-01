@@ -51,6 +51,9 @@ mod font_scale_tests;
 mod history_state_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod import_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod isolation_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -284,6 +287,16 @@ impl Notice {
             question: None,
         }
     }
+
+    /// A warning, which only acknowledges until a `question` is set on it.
+    pub fn warning(title: &str, message: String) -> Self {
+        Self {
+            title: title.to_owned(),
+            message,
+            severity: Severity::Warning,
+            question: None,
+        }
+    }
 }
 
 /// What went wrong, in the app's vocabulary.
@@ -389,6 +402,14 @@ pub struct AppState {
     pub providers: Vec<agent::ProviderEntry>,
     pub sessions: Vec<agent::SessionEntry>,
     pub tools: Vec<agent::ToolEntry>,
+    /// The largest archive rho will import, as `getState.limits.maxImportBytes`
+    /// reports it. `None` until a rho that advertises
+    /// `features.sessionTransfer` answers - and so also "this rho cannot
+    /// import": missing means unavailable.
+    pub max_import_bytes: Option<u64>,
+    /// The path of a just-imported copy, for the next `listSessions` reply
+    /// to pre-select. Set by the import reply, consumed by the list reply.
+    pub import_selection: Option<String>,
     /// The Stats and Context modals' body: the last stats reply, as
     /// sections. Empty until one arrives (the modal says so).
     pub stats_body: Vec<usage::StatSection>,
@@ -505,6 +526,8 @@ impl Default for AppState {
             providers: Vec::new(),
             sessions: Vec::new(),
             tools: Vec::new(),
+            max_import_bytes: None,
+            import_selection: None,
             stats_body: Vec::new(),
             roster_generation: 0,
             history_generation: 0,
@@ -590,6 +613,28 @@ pub struct BranchesDialog {
     pub branches: Vec<agent::BranchEntry>,
 }
 
+/// One row of a common file dialog's type list: what the user reads, and
+/// the pattern Win32 matches. Data, so `win/` never words a file type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileFilter {
+    pub label: &'static str,
+    pub pattern: &'static str,
+}
+
+/// The type list for Import session: rho's native archive, then anything,
+/// so an archive with an unusual extension can still be picked. The floor
+/// encodes it ([PAIN] #19); the words stay here.
+pub const IMPORT_FILTERS: &[FileFilter] = &[
+    FileFilter {
+        label: "rho session (JSONL)",
+        pattern: "*.jsonl",
+    },
+    FileFilter {
+        label: "All files",
+        pattern: "*.*",
+    },
+];
+
 /// What a handler asks the floor to do: an intention, not an action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -617,6 +662,17 @@ pub enum Effect {
     /// Read UTF-8 text from the system clipboard and feed it back through
     /// [`handle_paste`].
     PasteFromClipboard,
+    /// Open the native file dialog for a session archive, and feed the
+    /// chosen path (or `None`, cancelled) back through
+    /// [`handle_import_file_chosen`] with the file's size.
+    PickImportFile,
+    /// Ask the operator the trusted-copy question in `notice` (a Yes/No
+    /// box, shown once), and feed the answer - with `path` - back through
+    /// [`handle_import_confirmed`].
+    ConfirmImport { notice: Notice, path: String },
+    /// Read the archive at `path` (bounded) and feed the text, or the
+    /// reason it could not be read, back through [`handle_import_file_read`].
+    ReadImportFile { path: String },
 }
 
 /// A handler's whole answer: zero or more [`Effect`]s, in execution order.
@@ -1441,6 +1497,9 @@ pub enum Command {
     NewSession,
     /// File > Open session...: lists; the reply opens the picker.
     ListSessions,
+    /// File > Import session...: picks a file, confirms, imports it as a
+    /// new copy and offers it in the session list.
+    ImportSession,
     /// Close the window, which ends the message loop.
     Exit,
     /// Edit > Cut: copies the active input draft and clears it.
@@ -1482,6 +1541,7 @@ impl Command {
     pub const ALL: &[Command] = &[
         Command::NewSession,
         Command::ListSessions,
+        Command::ImportSession,
         Command::Exit,
         Command::Cut,
         Command::Copy,
@@ -1549,6 +1609,7 @@ pub const MENUS: &[Menu] = &[
         items: &[
             item("New session", None, Command::NewSession),
             item("Open session...", None, Command::ListSessions),
+            item("Import session...", None, Command::ImportSession),
             MenuEntry::Separator,
             item("Exit", None, Command::Exit),
         ],
@@ -1718,6 +1779,96 @@ pub fn handle_action(s: &mut AppState, action: layout::Action) -> Effects {
             Effects::one(Effect::Repaint)
         }
     }
+}
+
+/// File > Import session...: the gates come first, each with its own
+/// words, and only then does the floor open the file dialog. Nothing is
+/// sent yet - the file has not been chosen.
+pub fn handle_import_command(s: &mut AppState) -> Effects {
+    if s.busy {
+        return Effects::one(Effect::Report(Notice::warning(
+            "Import session",
+            "A turn is running. Let it finish, or abort it, before importing a session.".into(),
+        )));
+    }
+    if s.max_import_bytes.is_none() {
+        return Effects::one(Effect::Report(Notice::warning(
+            "Import session",
+            "This rho cannot import sessions. It needs a newer rho (one that reports              `sessionTransfer` in `getState`)."
+            .into(),
+        )));
+    }
+    Effects::one(Effect::PickImportFile)
+}
+
+/// The file dialog closed. A chosen file is sized by the floor (`size`),
+/// refused here if it is past the limit rho advertised - before any
+/// confirmation - and otherwise put to the operator as a trusted-copy
+/// question. Nothing is sent yet.
+pub fn handle_import_file_chosen(s: &AppState, path: String, size: u64) -> Effects {
+    let Some(limit) = s.max_import_bytes else {
+        return Effects::none();
+    };
+    if size > limit {
+        return Effects::one(Effect::Report(Notice::warning(
+            "Import session",
+            format!("{path} is {size} bytes; this rho imports at most {limit}."),
+        )));
+    }
+    let _ = size;
+    Effects::one(Effect::ConfirmImport {
+        notice: import_warning(&path),
+        path,
+    })
+}
+
+/// The operator answered the trusted-copy question. `false` (No, Cancel,
+/// the X) sends nothing and changes nothing. `true` asks the floor to read
+/// the file - on the floor's side, so a large archive is never read under
+/// a borrow of the state.
+pub fn handle_import_confirmed(s: &AppState, path: String, yes: bool) -> Effects {
+    if !yes {
+        return Effects::none();
+    }
+    let _ = s;
+    Effects::one(Effect::ReadImportFile { path })
+}
+
+/// The floor read the archive (or could not). A failure is reported with
+/// the floor's reason and nothing is sent. The text goes to rho whole:
+/// parsing and the store are rho's, and rho's refusal names the record.
+pub fn handle_import_file_read(
+    s: &mut AppState,
+    path: String,
+    text: Result<String, String>,
+) -> Effects {
+    match text {
+        Ok(jsonl) => Effects::one(s.send(rpc::RequestKind::ImportSession { jsonl })),
+        Err(reason) => Effects::one(Effect::Report(Notice::error(
+            "Import session",
+            format!("Could not read {path}: {reason}."),
+        ))),
+    }
+}
+
+/// The words of the trusted-copy question: every claim the operator needs
+/// to decide - that history can influence future turns, that raw sessions
+/// are not sanitised, and that the original is untouched.
+fn import_warning(path: &str) -> Notice {
+    let mut n = Notice::warning(
+        "Import session",
+        format!(
+            "Import this trusted session as a new copy into this project?
+
+             File: {path}
+
+             The copy keeps the conversation, every branch and its usage history,              and gets a new session id. The original file will not be modified.
+
+             Raw sessions can include prompts, local paths, tool output and              secrets. JSONL is neither encrypted nor sanitised. Imported              history can influence future model turns. Only import a session              from a source you trust; for third-party material, review it              instead."
+        ),
+    );
+    n.question = Some(Question::YesNo);
+    n
 }
 
 /// The user accepted an item in a native Win32 picker dialog.
@@ -1911,6 +2062,7 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
         }
         Command::Providers => Effects::one(s.send(rpc::RequestKind::ListProviders)),
         Command::ListSessions => Effects::one(s.send(rpc::RequestKind::ListSessions)),
+        Command::ImportSession => handle_import_command(s),
         Command::Tools => Effects::one(s.send(rpc::RequestKind::ListTools)),
         Command::Branches => s.request_roster(true),
         Command::Compact => handle_action(s, layout::Action::Compact),
