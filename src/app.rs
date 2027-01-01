@@ -409,6 +409,10 @@ pub struct AppState {
     /// The transcript selection, if any - logical positions plus the
     /// text they covered when the drag ended.
     pub selection: Option<selection::Selection>,
+    /// Where the mouse went down on the transcript, while a drag may be
+    /// happening. `Some` from press to release; becomes `selection`
+    /// at release if the mouse moved.
+    selection_anchor: Option<selection::Pos>,
     /// The next request id. Ids are never reused within a session.
     next_id: u64,
 }
@@ -421,6 +425,7 @@ impl Default for AppState {
             dpi: 96,
             connection: Connection::Starting,
             selection: None,
+            selection_anchor: None,
             pending: rpc::Pending::default(),
             usage: agent::UsageState::default(),
             current_model: String::new(),
@@ -697,6 +702,10 @@ pub fn transcript_rows(s: &AppState) -> Vec<layout::Row> {
         })
         .collect()
 }
+
+/// Block `block`'s first text row - where a drag over a message
+/// starts. (`selection::text_row_of`, beside its kin here.)
+pub use selection::text_row_of;
 
 /// The first block whose rows include a button labelled `label`, or
 /// `None`. "The block with the Approve button" is what a scenario means
@@ -1866,6 +1875,53 @@ pub fn handle_closed(s: &mut AppState) -> Effects {
 }
 
 impl AppState {
+    /// The mouse went down at transcript position `at`. Nothing is
+    /// selected yet - a press alone is not a drag.
+    pub fn selection_anchor(&mut self, at: selection::Pos) {
+        self.selection_anchor = Some(at);
+    }
+
+    /// The mouse, held down, moved to `at`. Nothing is selected until
+    /// it comes up: the text is captured once, at the end, from the
+    /// laid-out rows - not re-read per move under a streaming reply.
+    pub fn selection_extend(&mut self, _at: selection::Pos) {}
+
+    /// The drag was abandoned - the mouse came up off the transcript.
+    /// The press is forgotten; an existing selection is left alone.
+    pub fn selection_cancel(&mut self) {
+        self.selection_anchor = None;
+    }
+
+    /// The mouse came up at `at`. Moved from the anchor: a selection,
+    /// its text read from `rows` as the layout has them now. Not
+    /// moved: that was a click, and a click clears.
+    pub fn selection_end(&mut self, at: selection::Pos, rows: &[Vec<layout::Row>]) {
+        let Some(anchor) = self.selection_anchor.take() else {
+            return;
+        };
+        if anchor == at {
+            self.selection = None;
+            return;
+        }
+        let text = selection::text(
+            rows,
+            &selection::Selection {
+                anchor,
+                focus: at,
+                text: String::new(),
+            },
+        );
+        self.selection = if text.is_empty() {
+            None
+        } else {
+            Some(selection::Selection {
+                anchor,
+                focus: at,
+                text,
+            })
+        };
+    }
+
     /// A click on the window's body: `in_composer` says whether it
     /// landed in the composer box (the floor's hit test, from the rect
     /// it drew). Inside gives the composer the keyboard; outside takes

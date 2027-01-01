@@ -20,6 +20,7 @@
 #[macro_use]
 mod support;
 
+use rho_win32::app::Command;
 use support::App;
 use support::id_of;
 use support::win;
@@ -711,6 +712,51 @@ fn typed_text_reaches_the_composer_and_enter_sends_it() {
                 "the prompt is in the transcript: {shown:?}"
             );
             app.close()?;
+            Ok(())
+        },
+    );
+}
+
+/// The handoff's second slice: a left-drag across a message's text
+/// selects it, Ctrl+C puts the swept text on the clipboard - read back
+/// from the clipboard itself - and the draft is left alone.
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn a_drag_across_a_message_selects_it_and_ctrl_c_copies_it() {
+    support::run(
+        "selection: a drag across a message selects it; Ctrl+C copies the sweep",
+        || {
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            let prompt = "abcdefghij";
+            app.type_text(prompt);
+            app.key(0x0D);
+            app.wait_text("The function is empty.")?;
+            app.sync();
+            let (x, y, w, h) =
+                support::wait_for("the user message's text row", support::secs(5), || {
+                    app.text_row_rect(1)
+                })?;
+            // Sweep the middle half of the row. A sweep of the whole
+            // row could start left of the first glyph and end right of
+            // the last - which is also "all of it", but by accident.
+            let (y0, x0, x1) = (y + h / 2, x + w / 4, x + 3 * w / 4);
+            app.drag(x0, y0, x1, y0);
+            app.sync();
+            app.empty_clipboard();
+            app.command(id_of(Command::Copy));
+            app.sync();
+            let copied = app
+                .clipboard_text()
+                .unwrap_or_else(|| panic!("nothing on the clipboard after Ctrl+C"));
+            assert!(
+                !copied.is_empty() && copied.len() < prompt.len(),
+                "a PART of the message, not all of it and not the draft: {copied:?}"
+            );
+            assert!(
+                prompt.contains(&copied),
+                "the sweep is a run of the message's own text: {copied:?}"
+            );
             Ok(())
         },
     );

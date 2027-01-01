@@ -122,7 +122,13 @@ pub fn query_modal_rect(h: HWND, i: usize) -> Option<(i32, i32, i32, i32)> {
     // SAFETY: a message in the app's own range to a window of any
     // process; the app's arm sets its title and returns 0.
     let _ = unsafe { SendMessageW(h, MSG_QUERY_MODAL_RECT, Some(WPARAM(i)), None) };
-    let t = text(h);
+    rect_from_title(text(h))
+}
+
+/// A "left,top,right,bottom" of four integers in the title - the
+/// answer to a rect query - or `None` for the "none" the app answers
+/// when there is no such rect.
+fn rect_from_title(t: String) -> Option<(i32, i32, i32, i32)> {
     let mut parts = t.split(',');
     let mut n = || parts.next().and_then(|p| p.trim().parse::<i32>().ok());
     match (n(), n(), n(), n()) {
@@ -140,19 +146,14 @@ pub fn query_composer_rect(h: HWND) -> Option<(i32, i32, i32, i32)> {
     unsafe {
         let _ = SendMessageW(h, MSG_QUERY_COMPOSER_RECT, None, None);
     }
-    let t = text(h);
-    let mut parts = t.split(',');
-    let mut n = || parts.next().and_then(|p| p.trim().parse::<i32>().ok());
-    match (n(), n(), n(), n()) {
-        (Some(a), Some(b), Some(c), Some(d)) => Some((a, b, c, d)),
-        _ => None,
-    }
+    rect_from_title(text(h))
 }
 
 pub const MSG_QUERY_TRANSCRIPT_RECT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 105;
 pub const MSG_QUERY_HEADER_HEIGHT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 106;
 pub const MSG_QUERY_CONTENT_HEIGHT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 107;
 pub const MSG_QUERY_BUTTON_RECT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 108;
+pub const MSG_QUERY_TEXT_ROW_RECT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 109;
 
 /// The transcript's total laid-out height, in physical pixels - the
 /// zoom scenario's ruler: bigger type lays the same text out taller.
@@ -230,6 +231,18 @@ pub fn clipboard_text(h: HWND) -> Option<String> {
 /// which the app reads before answering in the same place - so the
 /// answer overwrites the question, and the next `act` restores the real
 /// title. By label, not ordinal: adding a button elsewhere moves nothing.
+/// The drawn rect of block `block`'s first text row, physical client
+/// pixels - where a drag over a message starts. `None` if the block
+/// has no text (or is not laid out).
+pub fn query_text_row_rect(h: HWND, block: usize) -> Option<(i32, i32, i32, i32)> {
+    // SAFETY: a message in the app's own range to a window of any
+    // process; the arm answers in the title and returns 0.
+    unsafe {
+        let _ = SendMessageW(h, MSG_QUERY_TEXT_ROW_RECT, Some(WPARAM(block)), None);
+    }
+    rect_from_title(text(h))
+}
+
 pub fn query_button_rect(h: HWND, block: usize, label: &str) -> Option<(i32, i32, i32, i32)> {
     // SAFETY: a message in the app's own range to a window of any
     // process; the arm reads the title, answers in it, and returns 0.
@@ -237,13 +250,7 @@ pub fn query_button_rect(h: HWND, block: usize, label: &str) -> Option<(i32, i32
         let _ = SetWindowTextW(h, &windows::core::HSTRING::from(label));
         let _ = SendMessageW(h, MSG_QUERY_BUTTON_RECT, Some(WPARAM(block)), None);
     }
-    let t = text(h);
-    let mut parts = t.split(',');
-    let mut n = || parts.next().and_then(|p| p.trim().parse::<i32>().ok());
-    match (n(), n(), n(), n()) {
-        (Some(a), Some(b), Some(c), Some(d)) => Some((a, b, c, d)),
-        _ => None,
-    }
+    rect_from_title(text(h))
 }
 
 /// A transcript row's drawn rect, in physical client pixels:
@@ -254,13 +261,7 @@ pub fn query_transcript_rect(h: HWND, i: usize) -> Option<(i32, i32, i32, i32)> 
     unsafe {
         let _ = SendMessageW(h, MSG_QUERY_TRANSCRIPT_RECT, Some(WPARAM(i)), None);
     }
-    let t = text(h);
-    let mut parts = t.split(',');
-    let mut n = || parts.next().and_then(|p| p.trim().parse::<i32>().ok());
-    match (n(), n(), n(), n()) {
-        (Some(a), Some(b), Some(c), Some(d)) => Some((a, b, c, d)),
-        _ => None,
-    }
+    rect_from_title(text(h))
 }
 
 /// What the window is showing, as the app reports it: send the query,

@@ -90,6 +90,17 @@ pub fn ordered(sel: &Selection) -> (Pos, Pos) {
     }
 }
 
+/// The index of block `block`'s first text row - the `Text` or
+/// `RichText` row a drag over a message starts on. `None` for a block
+/// that is not there or has no text (a tool call, an approval).
+pub fn text_row_of(blocks: &[(super::layout::Frame, Vec<Row>)], block: usize) -> Option<usize> {
+    blocks
+        .get(block)?
+        .1
+        .iter()
+        .position(|r| row_text(r).is_some())
+}
+
 /// The text a `Row` displays, or `None` for a button or input.
 pub fn row_text(row: &Row) -> Option<&str> {
     match row {

@@ -1463,6 +1463,66 @@ impl D2dRenderer {
         }
     }
 
+    /// The transcript's rows grouped by block, as last laid out - the
+    /// shape `selection::text` reads. Built from `transcript_blocks`,
+    /// the row lists the layout kept beside the flat rows.
+    pub(super) fn transcript_rows_by_block(&self) -> Vec<Vec<app::layout::Row>> {
+        self.transcript_blocks
+            .iter()
+            .map(|(_, rows)| rows.clone())
+            .collect()
+    }
+
+    /// The logical position under `at` (DIPs, client coordinates), for
+    /// a selection: which block, which of its rows, and which UTF-16
+    /// offset in that row's text - DirectWrite's own hit test, so the
+    /// answer matches the glyphs it drew. `None` off the transcript,
+    /// off a text row, or with nothing laid out.
+    pub(super) fn transcript_pos(
+        &self,
+        at: app::Point,
+        scroll: f32,
+    ) -> Option<app::selection::Pos> {
+        if at.y < self.header_height() || at.y >= self.composer_top {
+            return None;
+        }
+        let y = at.y + scroll - (self.header_height() + MARGIN);
+        // The flat row under the point - any kind; the text check follows.
+        let i = self.flat.iter().position(|r| {
+            at.x >= r.rect.left && at.x < r.rect.right && y >= r.rect.top && y < r.rect.bottom
+        })?;
+        let flat = self.flat.get(i)?;
+        let layout = self.row_layouts.get(flat.text?)?;
+        // The block is the one whose rows contain flat row `i`: count
+        // the rows of the blocks before it.
+        let mut seen = 0usize;
+        let mut block = None;
+        let mut row_in_block = None;
+        for (b, (_, rows)) in self.transcript_blocks.iter().enumerate() {
+            let n = rows.len();
+            if i < seen + n {
+                block = Some(b);
+                row_in_block = Some(i - seen);
+                break;
+            }
+            seen += n;
+        }
+        let (block, row) = (block?, row_in_block?);
+        // Hit-test inside the row's layout, in its own coordinates.
+        let (lx, ly) = (at.x - flat.rect.left, y - flat.rect.top);
+        let mut trailing = windows::core::BOOL(0);
+        let mut inside = windows::core::BOOL(0);
+        let mut metrics = DWRITE_HIT_TEST_METRICS::default();
+        // SAFETY: plain COM calls on a live layout; the out-pointers are
+        // to locals that outlive the call.
+        unsafe { layout.HitTestPoint(lx, ly, &mut trailing, &mut inside, &mut metrics) }.ok()?;
+        Some(app::selection::Pos {
+            block,
+            row,
+            utf16: metrics.textPosition,
+        })
+    }
+
     /// The drawn rect of the transcript's flat row `i`, in PHYSICAL
     /// pixels and CLIENT coordinates - the rect as laid out, put where
     /// the draw puts it (base minus the scroll) - so the harness's
@@ -1521,6 +1581,36 @@ impl D2dRenderer {
         };
         let row = app::button_row_with_label(&self.transcript_blocks, block, label)?;
         self.transcript_row_rect_px(hwnd, row)
+    }
+
+    /// The drawn rect of BLOCK `block`'s first text row, in physical
+    /// client pixels - where a drag over a message starts and ends.
+    /// `None` when the block has no text or is not laid out.
+    pub(super) fn text_row_rect_px(
+        &self,
+        hwnd: HWND,
+        block: usize,
+    ) -> Option<(i32, i32, i32, i32)> {
+        // `text_row_of` is an index WITHIN the block; the flat rows are
+        // one list across every block, so the block's offset is the
+        // rows before it. ([PAIN] #60: two index spaces, one number.)
+        let in_block = app::text_row_of(&self.transcript_blocks, block)?;
+        let offset: usize = self.transcript_blocks[..block]
+            .iter()
+            .map(|(_, rows)| rows.len())
+            .sum();
+        let row = offset + in_block;
+        let (x, y, _, h) = self.transcript_row_rect_px(hwnd, row)?;
+        // The row's rect is the whole column; a drag wants the TEXT.
+        // DirectWrite's metrics say how wide the glyphs are.
+        let flat = self.flat.get(self.flat_of_row(row)?)?;
+        let layout = self.row_layouts.get(flat.text?)?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: plain COM call on a live layout; out-pointer to a local.
+        unsafe { layout.GetMetrics(&mut metrics) }.ok()?;
+        let (_, dy) = self.dpi(hwnd);
+        let text_w = (metrics.width * dy / 96.0).round() as i32;
+        Some((x, y, text_w, h))
     }
 
     /// The transcript's scroll offset at the last layout, in DIPs.

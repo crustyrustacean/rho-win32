@@ -516,6 +516,20 @@ impl App {
         win::click(self.hwnd, x, y);
     }
 
+    /// A left drag from (x0, y0) to (x1, y1), physical pixels: press,
+    /// move, release - the mouse's own sequence, fenced.
+    pub fn drag(&self, x0: i32, y0: i32, x1: i32, y1: i32) {
+        win::button_down(self.hwnd, x0, y0);
+        win::mouse_move(self.hwnd, x1, y1);
+        win::button_up(self.hwnd, x1, y1);
+    }
+
+    /// The drawn rect of block `block`'s first text row - the first
+    /// `Text`/`RichText` row - in physical pixels, for a drag's start.
+    pub fn text_row_rect(&self, block: usize) -> Option<(i32, i32, i32, i32)> {
+        win::query_text_row_rect(self.hwnd, block)
+    }
+
     pub fn wheel(&self, notches: i16) {
         const WM_MOUSEWHEEL: u32 = 0x020A;
         let w = ((notches as i32) * 120) << 16;

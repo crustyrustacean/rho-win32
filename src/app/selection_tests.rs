@@ -240,3 +240,85 @@ fn a_plain_click_clears_the_selection() {
     s.handle_body_click(false);
     assert!(s.selection.is_none());
 }
+
+/// The row a drag starts on: block `b`'s first text row, as an index
+/// into the flat rows - found by the layout, not counted by a test.
+#[test]
+fn the_first_text_row_of_a_block_is_found_or_absent() {
+    let s = two_messages();
+    let blocks = layout::blocks(&s);
+    assert_eq!(
+        super::text_row_of(&blocks, 1),
+        Some(0),
+        "the user message's text is its first row"
+    );
+    let (_, rows1) = &blocks[1];
+    assert!(matches!(&rows1[0], Row::Text(..) | Row::RichText { .. }));
+    assert_eq!(super::text_row_of(&blocks, 99), None, "no such block");
+}
+
+/// Making a selection: press at `a`, drag to `b`, release. The text is
+/// captured at RELEASE - the floor hands the app positions and the app
+/// does the reading.
+#[test]
+fn a_drag_from_a_to_b_selects_the_text_between_them() {
+    let mut s = two_messages();
+    let r = text_row(&s, 2);
+    let a = selection::Pos {
+        block: 2,
+        row: r,
+        utf16: 6,
+    };
+    let b = selection::Pos {
+        block: 2,
+        row: r,
+        utf16: 10,
+    };
+    s.selection_anchor(a);
+    s.selection_extend(b);
+    assert!(
+        s.selection.is_none(),
+        "nothing is selected until the mouse comes up"
+    );
+    s.selection_end(b, &all_rows(&s));
+    assert_eq!(
+        s.selection.as_ref().map(|sel| sel.text.as_str()),
+        Some("beta")
+    );
+}
+
+/// A press and a release at the same place is a CLICK: it clears.
+#[test]
+fn a_press_and_release_at_one_place_clears_the_selection() {
+    let mut s = two_messages();
+    let r = text_row(&s, 2);
+    let p = selection::Pos {
+        block: 2,
+        row: r,
+        utf16: 6,
+    };
+    s.selection_anchor(p);
+    s.selection_end(p, &all_rows(&s));
+    assert!(s.selection.is_none());
+}
+
+/// A drag that ends where it began, having moved, is a selection of
+/// nothing - cleared, not an empty highlight.
+#[test]
+fn a_drag_back_to_its_start_clears() {
+    let mut s = two_messages();
+    let r = text_row(&s, 2);
+    let a = selection::Pos {
+        block: 2,
+        row: r,
+        utf16: 6,
+    };
+    s.selection_anchor(a);
+    s.selection_extend(selection::Pos {
+        block: 2,
+        row: r,
+        utf16: 12,
+    });
+    s.selection_end(a, &all_rows(&s));
+    assert!(s.selection.is_none());
+}

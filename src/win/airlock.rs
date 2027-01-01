@@ -29,11 +29,13 @@
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, GetWindowTextW,
     KillTimer, PostQuitMessage, SetWindowLongPtrW, SetWindowTextW, WM_APP, WM_CHAR, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_GETTEXT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL,
-    WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
+    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_GETTEXT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
+    WM_TIMER,
 };
 use windows::core::HSTRING;
 
@@ -102,6 +104,12 @@ pub(super) const MSG_QUERY_CONTENT_HEIGHT: u32 = WM_APP + 107;
 /// MSG_QUERY_TEXT, which answers through the title); `wParam` is the
 /// block. Answered as MSG_QUERY_TRANSCRIPT_RECT is. WM_APP + 108.
 pub(super) const MSG_QUERY_BUTTON_RECT: u32 = WM_APP + 108;
+
+/// The harness asks for the drawn rect of a block's first TEXT row -
+/// the start of a drag it is about to make - and the answer comes back
+/// in the title as "left,top,right,bottom" in physical client pixels,
+/// or "none". `wParam` is the block. WM_APP + 109.
+pub(super) const MSG_QUERY_TEXT_ROW_RECT: u32 = WM_APP + 109;
 
 /// The harness's fence. `SendMessage(WM_NULL)` is NOT a fence: a sent
 /// message is dispatched at the target's next queue poll, BEFORE the
@@ -260,6 +268,16 @@ unsafe fn dispatch(
             on_lbutton_down(hwnd, lparam);
             Ok(LRESULT(0))
         }
+        WM_MOUSEMOVE => {
+            if wparam.0 & 0x0001 != 0 {
+                on_lbutton_drag(hwnd, lparam);
+            }
+            Ok(LRESULT(0))
+        }
+        WM_LBUTTONUP => {
+            on_lbutton_up(hwnd, lparam);
+            Ok(LRESULT(0))
+        }
         WM_SETTINGCHANGE => {
             on_setting_change(hwnd, lparam);
             // Must always reach the default procedure: every window in the
@@ -308,6 +326,13 @@ unsafe fn dispatch(
             let label = own_title(hwnd);
             let rect = bundle(hwnd)
                 .with_bundle(|b| b.renderer.button_rect_px(hwnd, wparam.0, &label))
+                .flatten();
+            answer_in_title(hwnd, rect.map_or_else(none_text, rect_text));
+            Ok(LRESULT(0))
+        }
+        MSG_QUERY_TEXT_ROW_RECT => {
+            let rect = bundle(hwnd)
+                .with_bundle(|b| b.renderer.text_row_rect_px(hwnd, wparam.0))
                 .flatten();
             answer_in_title(hwnd, rect.map_or_else(none_text, rect_text));
             Ok(LRESULT(0))
@@ -730,6 +755,14 @@ fn on_lbutton_down(hwnd: HWND, lparam: LPARAM) {
     let at = px_to_dip(x, y, dpi);
     let effects = bundle(hwnd)
         .with_bundle(|b| {
+            // A press on transcript text may become a drag: anchor it
+            // and take capture, so the moves and the release arrive
+            // here even if the pointer leaves the window.
+            if let Some(pos) = b.renderer.transcript_pos(at, b.renderer.scrolled_by()) {
+                b.state.selection_anchor(pos);
+                // SAFETY: plain Win32 call on our own window.
+                let _ = unsafe { SetCapture(hwnd) };
+            }
             if let Some(action) = b.renderer.modal_click(at) {
                 return Some(app::handle_action(&mut b.state, action));
             }
@@ -742,6 +775,59 @@ fn on_lbutton_down(hwnd: HWND, lparam: LPARAM) {
     if let Some(effects) = effects {
         act(hwnd, effects);
     }
+}
+
+/// `WM_MOUSEMOVE` with the left button held: the body of a drag. The
+/// app records nothing yet - the selection is captured once, at
+/// release - so this only repaints the live highlight when a drag is
+/// under way. Capture is taken on the press, so a drag that leaves the
+/// window still reports where it is.
+fn on_lbutton_drag(hwnd: HWND, lparam: LPARAM) {
+    let (x, y) = client_xy(lparam);
+    let at = px_to_dip(x, y, dpi_at(hwnd));
+    let dragging = bundle(hwnd)
+        .with_bundle(|b| {
+            b.renderer
+                .transcript_pos(at, b.renderer.scrolled_by())
+                .is_some()
+        })
+        .unwrap_or(false);
+    if dragging {
+        // SAFETY: plain Win32 call; InvalidateRect has no preconditions.
+        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+    }
+}
+
+/// `WM_LBUTTONUP`: the drag, if any, ends here. The app reads the text
+/// between its anchor and this position from the rows as laid out NOW.
+fn on_lbutton_up(hwnd: HWND, lparam: LPARAM) {
+    // SAFETY: plain Win32 call; valid whether or not we hold capture.
+    let _ = unsafe { ReleaseCapture() };
+    let (x, y) = client_xy(lparam);
+    let at = px_to_dip(x, y, dpi_at(hwnd));
+    let effects = bundle(hwnd)
+        .with_bundle(|b| {
+            let Some(at) = b.renderer.transcript_pos(at, b.renderer.scrolled_by()) else {
+                // Released off the transcript: the drag ends with nothing
+                // new; whatever was selected stays selected.
+                b.state.selection_cancel();
+                return Effects::none();
+            };
+            let rows: Vec<Vec<app::layout::Row>> =
+                b.renderer.transcript_rows_by_block().into_iter().collect();
+            b.state.selection_end(at, &rows);
+            Effects::one(Effect::Repaint)
+        })
+        .unwrap_or_else(Effects::none);
+    act(hwnd, effects);
+}
+
+/// The LOWORD/HIWORD of a mouse message's lParam: client coordinates
+/// in physical pixels, signed.
+fn client_xy(lparam: LPARAM) -> (i32, i32) {
+    let x = lparam.0 as u16 as i16 as i32;
+    let y = (lparam.0 >> 16) as u16 as i16 as i32;
+    (x, y)
 }
 
 /// The window title is a pure function of the state (`app::title_text`);
