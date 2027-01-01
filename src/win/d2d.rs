@@ -1592,8 +1592,11 @@ impl D2dRenderer {
             seen += n;
         }
         let (block, row) = (block?, row_in_block?);
-        // Hit-test inside the row's layout, in its own coordinates.
-        let (lx, ly) = (at.x - flat.rect.left, y - flat.rect.top);
+        // Hit-test inside the row's layout, in its own coordinates -
+        // and in the layout's own origin, which a code block and a
+        // quote shift: the same arithmetic the draw uses ([PAIN] #63).
+        let (dx, dy) = text_origin(flat.style);
+        let (lx, ly) = (at.x - flat.rect.left - dx, y - flat.rect.top - dy);
         let mut trailing = windows::core::BOOL(0);
         let mut inside = windows::core::BOOL(0);
         let mut metrics = DWRITE_HIT_TEST_METRICS::default();
@@ -1918,8 +1921,6 @@ fn draw_rows(
                             0.75,
                             None,
                         );
-                        origin_x += m.padding;
-                        origin_y += m.padding;
                     } else if matches!(row.style, app::layout::Style::Quote) {
                         target.fill.SetColor(&color(palette.accent));
                         target.rt.FillRectangle(
@@ -1931,8 +1932,10 @@ fn draw_rows(
                             },
                             &target.fill,
                         );
-                        origin_x += 12.0;
                     }
+                    let (dx, dy) = text_origin(row.style);
+                    origin_x += dx;
+                    origin_y += dy;
                     target.row_ink.SetColor(&color(ink));
                     if let Some(i) = row.text
                         && let Some(l) = layouts.get(i)
@@ -2245,6 +2248,48 @@ mod transcript_tests {
         let mut f = Frame::chrome("h", vec![], app::DARK);
         f.transcript = blocks;
         f
+    }
+
+    /// A click in a code block lands on the glyph under the mouse.
+    /// The draw shifts a code block's text by its padding; the hit test
+    /// used to forget that, so every probe `padding` px wide at the
+    /// start of the block - the first character - hit the SECOND one
+    /// ([PAIN] #63). The probe is in the draw's own coordinates: the
+    /// layout's answer for where glyph 0 starts, plus the shift the
+    /// draw applies, plus half a glyph.
+    #[test]
+    fn a_click_in_a_code_block_hits_the_glyph_under_the_mouse() {
+        let mut r = D2dRenderer::new().expect("factories");
+        let f = frame_with(vec![block(
+            app::layout::Frame::None,
+            vec![Row::Text("abcdef".into(), Style::CodeBlock)],
+        )]);
+        r.layout(&f, 400.0, 600.0).expect("layout");
+        let (dx, dy) = text_origin(Style::CodeBlock);
+        for (utf16, want) in [(0u32, 0usize), (5, 5)] {
+            let (mut x, mut y) = (0.0, 0.0);
+            let mut hit = DWRITE_HIT_TEST_METRICS::default();
+            // SAFETY: out-pointers to locals; the layout is live.
+            unsafe { r.row_layouts[0].HitTestTextPosition(utf16, false, &mut x, &mut y, &mut hit) }
+                .expect("hit test");
+            let rect = r.flat[0].rect;
+            // The probe in CLIENT coordinates, where a click arrives:
+            // the row's rect is in transcript coordinates, below the
+            // header, as `transcript_pos` itself undoes.
+            let (base_x, base_y) = (0.0, r.header_height() + MARGIN);
+            let at = app::Point {
+                x: base_x + rect.left + dx + x + hit.width / 2.0,
+                y: base_y + rect.top + dy + y + hit.height / 2.0,
+            };
+            let pos = r
+                .transcript_pos(at, 0.0)
+                .expect("the probe is inside the row");
+            assert_eq!(
+                pos.utf16, want as u32,
+                "a probe at the centre of glyph {want} hit glyph {}: the hit test's origin must be the draw's",
+                pos.utf16
+            );
+        }
     }
 
     #[test]
@@ -2870,5 +2915,21 @@ let x = 1;
             weight,
             windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_BOLD
         );
+    }
+}
+
+/// Where a text row's glyphs start, relative to its rect: the one
+/// arithmetic the draw and the hit test share. They MUST agree - the
+/// hit test used to forget the insets, so a click in a code block or a
+/// quote landed `padding` or `12` px to the right of the glyph under
+/// the mouse, and the first character of every code block could never
+/// be the start of a selection ([PAIN] #63).
+#[must_use]
+fn text_origin(style: app::layout::Style) -> (f32, f32) {
+    let m = app::layout::Metrics::default();
+    match style {
+        app::layout::Style::CodeBlock => (m.padding, m.padding),
+        app::layout::Style::Quote => (12.0, 0.0),
+        _ => (0.0, 0.0),
     }
 }
