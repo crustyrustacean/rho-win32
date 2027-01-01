@@ -83,6 +83,11 @@ pub fn parse(input: &str) -> Vec<MdBlock> {
     let lines: Vec<&str> = input.lines().collect();
     let mut blocks = Vec::new();
     let mut i = 0;
+    // Synthetic (padding) cells are budgeted per RESPONSE, not per table:
+    // the cap on a response is ~12k chars, and a dozen wide tables each
+    // just under a per-table limit would still render thousands of empty
+    // layouts. Exhausted, the rest of a table is prose - never lost.
+    let mut padding_left = 4096_u32;
 
     while i < lines.len() {
         let line = lines[i];
@@ -177,8 +182,7 @@ pub fn parse(input: &str) -> Vec<MdBlock> {
             i += 2;
             // A wide header followed by many short rows must not create
             // quadratic numbers of empty RichTexts. Resume parsing as prose
-            // at the first row that would exhaust the padding budget.
-            let mut padding_left = 4096;
+            // at the first row that would exhaust the response's budget.
             while let Some(&next) = lines.get(i) {
                 if starts_block(next) {
                     break;
@@ -186,7 +190,7 @@ pub fn parse(input: &str) -> Vec<MdBlock> {
                 let Some(cells) = table_cells(next) else {
                     break;
                 };
-                let missing = align.len().saturating_sub(cells.len());
+                let missing = align.len().saturating_sub(cells.len()) as u32;
                 if missing > padding_left {
                     break;
                 }
@@ -617,7 +621,10 @@ fn find_delim(s: &str, delim: &str) -> Option<usize> {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'\\' && i + 1 < b.len() {
-            i += 2;
+            // Skip the backslash and the CHARACTER it escapes - which may be
+            // more than one byte. Skipping two bytes landed inside a
+            // multibyte character and panicked on the slice ([PAIN] #66]).
+            i += 1 + s[i + 1..].chars().next().map_or(1, char::len_utf8);
             continue;
         }
         // Skip inline code spans when searching for closing emphasis.
@@ -644,7 +651,10 @@ fn find_single_delim(s: &str, ch: u8) -> Option<usize> {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'\\' && i + 1 < b.len() {
-            i += 2;
+            // Skip the backslash and the CHARACTER it escapes - which may be
+            // more than one byte. Skipping two bytes landed inside a
+            // multibyte character and panicked on the slice ([PAIN] #66]).
+            i += 1 + s[i + 1..].chars().next().map_or(1, char::len_utf8);
             continue;
         }
         if b[i] == b'`' {
@@ -944,5 +954,72 @@ left\\| `open
         assert!((rows.len() - 1) * 254 <= 4096);
         assert_eq!(rows.len() - 1 + rest.text.matches("x|y").count(), 256);
         assert!(rest.text.ends_with("last|line"));
+    }
+    /// The synthetic-cell budget is per RESPONSE, not per table: three
+    /// tables each just under the limit must not triple the padding.
+    #[test]
+    fn table_padding_budget_is_per_response_not_per_table() {
+        // 100 columns; each "x|y" row pads 98 empty cells. A single table
+        // stops at ~41 rows; three tables would pad ~12,000 on a per-table
+        // budget, ~4,000 on a per-response one.
+        let one = format!(
+            "{}{}{}{}{}",
+            vec!["h"; 100].join("|"),
+            nl(),
+            vec!["---"; 100].join("|"),
+            nl(),
+            format!("x|y{}", nl()).repeat(300)
+        );
+        let blocks = parse(&one.repeat(3));
+        let padded: usize = blocks
+            .iter()
+            .map(|b| match b {
+                MdBlock::Table { rows, .. } => rows
+                    .iter()
+                    .map(|r| r.iter().filter(|c| c.text.is_empty()).count())
+                    .sum(),
+                _ => 0,
+            })
+            .sum();
+        assert!(padded <= 4096, "padded cells across the response: {padded}");
+        // And the lines that overflowed are not lost: they are prose.
+        assert!(
+            blocks.iter().any(|b| matches!(b, MdBlock::Paragraph(_))),
+            "overflow became paragraphs"
+        );
+    }
+
+    fn nl() -> char {
+        char::from(10)
+    }
+
+    /// A backslash before a MULTIBYTE character: the delimiter scanner
+    /// used to skip two bytes after a backslash, landing mid-character and
+    /// panicking on the slice. Found by review of the table parser, which
+    /// splits a row into cells and so reaches the scanner more often.
+    #[test]
+    fn a_backslash_before_a_multibyte_char_does_not_panic() {
+        let bs = char::from(92u8);
+        let md = format!(
+            "x | y{nl}---|---{nl}*a{bs}{bs}é* | *b{bs}{bs}日*",
+            nl = char::from(10)
+        );
+        let blocks = parse(&md);
+        let [MdBlock::Table { rows, .. }] = blocks.as_slice() else {
+            panic!("expected a table")
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0].text, "x");
+        assert!(rows[1][0].text.contains('é') && rows[1][1].text.contains('日'));
+    }
+
+    /// The same scanner, outside a table: a lone paragraph.
+    #[test]
+    fn emphasis_scanning_past_a_backslashed_multibyte_char_is_safe() {
+        let blocks = parse("*a\\é* and *b\\日*");
+        let [MdBlock::Paragraph(p)] = blocks.as_slice() else {
+            panic!("expected a paragraph")
+        };
+        assert!(p.text.contains('é') && p.text.contains('日'));
     }
 }
