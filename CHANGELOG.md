@@ -5,6 +5,67 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
+The transcript becomes selectable, every message carries its source, and a
+long context no longer lags.
+
+### Added
+- **Selection.** A drag across the transcript selects text, with a live
+  highlight that follows the mouse and wraps with the text; Ctrl+C copies
+  the sweep as plain text, with no markup. The model is pure
+  (`app/selection.rs`): a position is a block, a row, and a UTF-16 offset,
+  and the copied text is captured once, at release, so a reply streaming
+  under the highlight cannot change what a finished sweep means. Escape and
+  a plain click clear it; copying does not.
+- **Copy Markdown.** Every message carries a `[Copy]` button that puts its
+  SOURCE on the clipboard - the Markdown as rho sent it, not what is on
+  screen. The source is kept beside the display text for live, streaming
+  and restored messages alike, so copying is lossless without
+  reverse-engineering the render.
+- A harness query for the transcript selection (`MSG_QUERY_SELECTION`):
+  anchor, focus and text as the app holds them, to the UTF-16 unit.
+
+### Fixed
+- **A refused clipboard write loses nothing, and says so.** The clipboard
+  helper opened once and gave up silently if another process held it; a
+  refused copy pasted the PREVIOUS copy, and a refused cut lost the draft.
+  It retries over ~100 ms now, a cut is two-phase (the draft clears only
+  on success), and a refusal is a notice, not silence ([PAIN] #61).
+- **A click in a code block lands on the glyph under the mouse.** The draw
+  shifts a code block's text by its padding; the hit test did not, so a
+  padding-wide strip at the start of every block - the first character -
+  could never start a selection ([PAIN] #63).
+- **A press grabs its glyph.** A leftward drag from the "r" of "computer"
+  copied "compute": the press anchored at the glyph's start and a
+  leftward drag selects what is before the anchor. The anchor takes its
+  glyph whole now, whichever half the mouse was on; the release reads the
+  mouse's half, as every editor does ([PAIN] #63).
+
+### Changed
+- **Performance with a long context.** Three per-paint costs, each
+  measured on the real window with a forced paint ([PAIN] #62):
+  - `layout::blocks` re-parsed the WHOLE transcript's Markdown on every
+    paint, twice. Memoised on the transcript's generation and the
+    redirect texts; 11.2 ms -> 41 µs.
+  - every row's `IDWriteTextLayout` was rebuilt every paint. Cached on
+    the row, its width, and the format scale (the zoom scenario caught
+    the first cache serving old-size layouts).
+  - `draw_rows` submitted every row to Direct2D, clipped or not, and D2D
+    processes what it is given. Culled to the viewport.
+
+  One paint over ten 13 KB turns: **12.7 ms -> 2.9 ms**.
+
+### Harness
+- A fence does NOT include the paint: `WM_PAINT` is generated when the
+  queue goes idle, after a posted marker. The perf scenario was timing
+  keystroke handling and no paints; it forces a paint
+  (`RedrawWindow(RDW_UPDATENOW)`) before it stops the clock ([PAIN] #62).
+- No scenario dragged right to left, which is how a directional
+  selection bug survived 33 green ones. One does now ([PAIN] #63).
+- The harness clicks buttons by LABEL (`button_rect_any`), not ordinal,
+  so a new button does not shift every scenario's target.
+
 ## [0.5.0] - 2026-12-31
 
 Font zoom, isolated launches, and rho launch arguments.
