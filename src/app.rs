@@ -439,6 +439,44 @@ pub struct AppState {
     selection_anchor: Option<selection::Pos>,
     /// The next request id. Ids are never reused within a session.
     next_id: u64,
+    /// The rows of every block, as last laid out, and what produced
+    /// them. `layout::blocks` re-parses the transcript's Markdown when
+    /// either key moves; a paint that changed neither - a composer
+    /// keystroke, a scroll tick, a caret blink - serves the memo
+    /// ([PAIN] #62). A `RefCell` because `frame` takes `&AppState`.
+    row_cache: std::cell::RefCell<RowCache>,
+}
+
+/// What [`layout::blocks`] reads, and what it produced. A derived
+/// `Clone` would copy the (potentially long) rows on every clone; an
+/// empty memo is a miss, so a clone starts empty. The memo is not
+/// part of the app's equality - two apps with the same state and
+/// different memos are the same app.
+#[derive(Default)]
+struct RowCache {
+    key: (u64, std::collections::HashMap<usize, String>),
+    rows: Vec<(layout::Frame, Vec<layout::Row>)>,
+}
+
+impl Clone for RowCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for RowCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RowCache")
+            .field("key", &self.key.0)
+            .field("rows", &self.rows.len())
+            .finish()
+    }
+}
+
+impl PartialEq for RowCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true // the memo is not state
+    }
 }
 
 impl Default for AppState {
@@ -484,6 +522,7 @@ impl Default for AppState {
             redirect_focus: None,
             transcript: store::Transcript::default(),
             next_id: 0,
+            row_cache: std::cell::RefCell::new(RowCache::default()),
         }
     }
 }

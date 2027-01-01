@@ -21,16 +21,33 @@ pub struct Transcript {
     /// A reasoning block finalized by the ANSWER starting, before rho
     /// reported the turn's duration: it gets its time at agent/end.
     untimed_reasoning: Option<usize>,
+    /// Counts changes. `layout::blocks` memoises on it: the rows are
+    /// re-parsed when this moves, and only then ([PAIN] #62).
+    generation: u64,
 }
 
 impl Transcript {
+    /// Every mutator calls this first, so the row cache can never
+    /// serve rows from a transcript that has since changed.
+    fn touch(&mut self) {
+        self.generation += 1;
+    }
+
+    /// How many times the transcript has changed. Equal across two
+    /// reads means nothing changed between them - the memo's key.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Append a block.
     pub fn push(&mut self, block: ChatBlock) {
+        self.touch();
         self.blocks.push(block);
     }
 
     /// Put restored history in front of the live turn.
     pub fn prepend_history(&mut self, history: Vec<ChatBlock>) {
+        self.touch();
         let live = std::mem::take(&mut self.blocks);
         let offset = history.len();
         self.blocks = history;
@@ -44,6 +61,7 @@ impl Transcript {
     /// Flip the expanded flag of a response or tool-call block. Other
     /// blocks, and out-of-range indices, are left alone.
     pub fn toggle_expand(&mut self, index: usize) {
+        self.touch();
         if let Some(block) = self.blocks.get_mut(index)
             && let ChatBlock::Response { expanded, .. } | ChatBlock::ToolCall { expanded, .. } =
                 block
@@ -66,6 +84,7 @@ impl Transcript {
     /// keeps the common case exact, and makes the failure mode "two calls
     /// share one result" rather than "one call is left spinning forever".
     pub fn finalize_tool_call(&mut self, name: &str, status: ToolStatus, output: Option<String>) {
+        self.touch();
         // First pass: the most recent call to this tool that is still pending.
         let target = self.blocks.iter().rposition(|b| matches!(b, ChatBlock::ToolCall { name: n, status: ToolStatus::Pending, .. } if n == name))
             .or_else(|| self.blocks.iter().rposition(|b| matches!(b, ChatBlock::ToolCall { name: n, status: s, .. } if n == name && !matches!(s, ToolStatus::Recorded(_)))));
@@ -84,6 +103,7 @@ impl Transcript {
     }
 
     pub fn push_pending_tool_call(&mut self, name: &str, args: &str) {
+        self.touch();
         self.blocks.push(ChatBlock::ToolCall {
             name: name.to_owned(),
             args: args.to_owned(),
@@ -98,6 +118,7 @@ impl Transcript {
     /// turn's duration only at agent/end) - rho-egui left it streaming
     /// forever in the reasoning-then-answer case.
     pub fn append_streaming_response(&mut self, delta: &str) {
+        self.touch();
         if matches!(
             self.blocks.last(),
             Some(ChatBlock::ReasoningStreaming { .. })
@@ -115,6 +136,7 @@ impl Transcript {
     /// The live response becomes a completed one, in place. Expanded by
     /// default: a finalized response is what the user is waiting to read.
     pub fn finalize_streaming_response(&mut self) {
+        self.touch();
         // Take the last block out; if it was the live response, put the
         // completed one back in its place; otherwise put it straight
         // back, untouched. One owned match, no second lookup, nothing to
@@ -134,6 +156,7 @@ impl Transcript {
 
     /// A reasoning delta continues the live reasoning block, or starts one.
     pub fn append_streaming_reasoning(&mut self, delta: &str) {
+        self.touch();
         match self.blocks.last_mut() {
             Some(ChatBlock::ReasoningStreaming { text }) => text.push_str(delta),
             _ => self.blocks.push(ChatBlock::ReasoningStreaming {
@@ -145,6 +168,7 @@ impl Transcript {
     /// The live reasoning block becomes a completed one, with its time.
     /// The same owned pop/match/push as `finalize_streaming_response`.
     pub fn finalize_reasoning(&mut self, elapsed_secs: String) {
+        self.touch();
         if let Some(last) = self.blocks.pop() {
             let done = match last {
                 ChatBlock::ReasoningStreaming { text } => {
@@ -164,6 +188,7 @@ impl Transcript {
     /// agent/end: give the turn's duration to a reasoning block that was
     /// finalized before the duration was known.
     pub fn stamp_untimed_reasoning(&mut self, elapsed_secs: String) {
+        self.touch();
         if let Some(i) = self.untimed_reasoning.take()
             && let Some(ChatBlock::Reasoning {
                 elapsed_secs: e, ..
@@ -175,6 +200,7 @@ impl Transcript {
 
     /// `agent/end`'s reply, if the stream did not already produce one.
     pub fn push_final_response_if_missing(&mut self, reply: String) {
+        self.touch();
         if reply.is_empty() {
             return;
         }
@@ -187,6 +213,7 @@ impl Transcript {
     }
 
     pub fn push_approval(&mut self, tool: &str, arguments: &str, risk: &str) {
+        self.touch();
         self.blocks.push(ChatBlock::Approval {
             tool: tool.to_owned(),
             arguments: arguments.to_owned(),
@@ -196,6 +223,7 @@ impl Transcript {
     }
 
     pub fn resolve_approval(&mut self, index: usize, resolution: ApprovalResolution) {
+        self.touch();
         if let Some(ChatBlock::Approval { resolution: r, .. }) = self.blocks.get_mut(index) {
             *r = resolution;
         }

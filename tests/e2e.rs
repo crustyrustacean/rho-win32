@@ -824,6 +824,59 @@ fn the_highlight_follows_the_mouse_before_the_release() {
     });
 }
 
+/// A long context must not make typing slow. Every keystroke paints,
+/// and every paint laid the WHOLE transcript out again - one
+/// DirectWrite layout per row - so a context of N rows cost N layouts
+/// per key. This builds a long transcript and times a burst of
+/// keystrokes end to end: the number a user feels. The claim is
+/// generous on purpose (a bound, not a benchmark), so it fails on the
+/// quadratic and passes on the linear; `--nocapture` prints the real
+/// figure for the before/after.
+///
+/// The transcript is built and confirmed by FENCE, not `visible_text`:
+/// the text answer travels in the window title, which Windows caps
+/// near 12,000 chars, and ten long turns are far past it ([PAIN] #62).
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn typing_stays_quick_with_a_long_context() {
+    support::run("perf: typing with a long context", || {
+        let app = App::launch_fake(&[])?;
+        app.wait_title("Connected")?;
+        // Ten long turns: a transcript of many hundreds of rows. Each
+        // turn is done when the laid-out height GREW - rho's reply has
+        // arrived and been laid out, so the next turn starts from a
+        // fully-built transcript and the burst types into the whole thing.
+        for turn in 0..10 {
+            let before = app.content_height()?;
+            app.type_text("long");
+            app.key(0x0D);
+            support::wait_for(
+                &format!("turn {turn} to land: the content to grow past {before}"),
+                support::secs(20),
+                || (app.content_height().ok()? > before).then_some(()),
+            )?;
+        }
+        eprintln!(
+            "PERF transcript built: content height {} px",
+            app.content_height()?
+        );
+        let burst = 20;
+        let t = std::time::Instant::now();
+        // One WM_CHAR per letter, each one a paint: the keyboard's
+        // own sequence, not one message with twenty letters in it.
+        app.type_text(&"a".repeat(burst as usize));
+        // Every letter has been handled: the paints have happened.
+        app.sync();
+        let ms = t.elapsed().as_millis();
+        eprintln!("PERF {burst} keystrokes over a long context: {ms} ms");
+        assert!(
+            ms < 4_000,
+            "{burst} keystrokes took {ms} ms - typing is laggy with a long context"
+        );
+        Ok(())
+    });
+}
+
 /// A cut whose write CANNOT land - the harness holds the clipboard,
 /// as another program would - loses nothing: the draft is still in the
 /// box, and the app SAYS so in a notice. The user's report ("the same

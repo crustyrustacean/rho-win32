@@ -861,12 +861,31 @@ pub fn known_papers() -> Vec<(u8, u8, u8)> {
 
 /// The transcript's blocks as `(frame, rows)`, the input to [`place`].
 pub fn blocks(s: &super::AppState) -> Vec<(Frame, Vec<Row>)> {
-    s.transcript
+    // The key is everything this reads: the transcript's generation
+    // and the redirect texts. Equal means nothing moved, and the memo
+    // is the answer ([PAIN] #62) - which is why every `&mut self` on
+    // `Transcript` bumps the generation FIRST (its test names the one
+    // that forgets). The redirect map is cloned per call: it is
+    // usually empty, and a hash would be a second thing to keep true.
+    let key = (s.transcript.generation(), s.redirect_texts.clone());
+    {
+        let memo = s.row_cache.borrow();
+        if memo.key == key && !memo.rows.is_empty() {
+            return memo.rows.clone();
+        }
+    }
+    let rows: Vec<_> = s
+        .transcript
         .blocks()
         .iter()
         .enumerate()
         .map(|(i, block)| block_rows(i, block, s.redirect_texts.get(&i).map(String::as_str)))
-        .collect()
+        .collect();
+    *s.row_cache.borrow_mut() = super::RowCache {
+        key,
+        rows: rows.clone(),
+    };
+    rows
 }
 
 // -- Scroll -----------------------------------------------------------------

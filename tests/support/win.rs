@@ -6,7 +6,7 @@
 
 #![allow(unsafe_code)]
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
@@ -14,9 +14,10 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetDlgCtrlID,
     GetWindowThreadProcessId, HWND_TOPMOST, IDCANCEL, IDNO, IDOK, IDYES, IsWindow, IsWindowVisible,
-    PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW,
-    SetWindowPos, SetWindowTextW, WM_CHAR, WM_COMMAND, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_SETTEXT,
+    PostMessageW, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SendMessageTimeoutW, SendMessageW, SetWindowPos, SetWindowTextW, WM_CHAR, WM_COMMAND,
+    WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NULL, WM_SETTEXT,
 };
 
 /// Once per process, before any window call: per-monitor-v2, the same as
@@ -1126,6 +1127,25 @@ pub fn file_dialog_answer(h: HWND, edit: HWND, name: &str) -> super::app::Result
         );
     }
     press(h, IDOK.0 as u32)
+}
+
+/// Whether `h` is processing messages: a `WM_NULL` through a timeout
+/// answers in a hung window's own currency (the `hung` flag on a
+/// zero return), rather than the caller's `SendMessage` blocking.
+pub fn is_responding(h: HWND) -> bool {
+    // SAFETY: `h` is a live HWND during the scenario; WM_NULL is a no-op.
+    unsafe {
+        let mut out = 0usize;
+        SendMessageTimeoutW(
+            h,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            2_000,
+            Some(&mut out),
+        ) != LRESULT(0)
+    }
 }
 
 /// Debugging aid, for the day a control id is wrong: every descendant

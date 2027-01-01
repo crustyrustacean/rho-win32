@@ -792,3 +792,148 @@ fn framed_blocks_have_distinct_card_borders_in_both_themes() {
         assert_eq!(pal.frame_edge(Frame::None).3, 0);
     }
 }
+
+/// The per-paint cost, as a number: `layout::blocks` re-parses the
+/// WHOLE transcript's Markdown on every paint, so its row count and
+/// its time are what a keystroke costs. This pins the shape of a long
+/// context - ten long turns - so a change that makes it quadratic (or
+/// stops collapsing, or re-parses twice) shows up as a figure, not a
+/// feeling. It is a unit test: it claims the count, and PRINTS the
+/// time for the before/after, not asserts it (timings flake on a
+/// shared CI box; the count does not).
+#[test]
+fn a_long_context_lays_out_in_bounded_rows() {
+    let mut app = AppState::default();
+    let reply = "word ".repeat(2600);
+    for _ in 0..10 {
+        app.handle_event(RhoEvent::AgentStart);
+        app.handle_event(RhoEvent::AgentEnd {
+            reply: reply.clone(),
+            duration_ms: 400,
+        });
+        // The user prompt that preceded it, so the transcript is real.
+        app.transcript.push(ChatBlock::User("long".into()));
+    }
+    let t = std::time::Instant::now();
+    let blocks = super::layout::blocks(&app);
+    let first = t.elapsed();
+    let rows: usize = blocks.iter().map(|(_, r)| r.len()).sum();
+    // A paint that changed nothing - a composer keystroke, a scroll
+    // tick, a caret blink - is the common one, and must be the memo:
+    // the second call over the same state is a clone of the answer,
+    // not a re-parse ([PAIN] #62).
+    let t = std::time::Instant::now();
+    let again = super::layout::blocks(&app);
+    let second = t.elapsed();
+    eprintln!(
+        "PERF layout::blocks over 10 long turns: {rows} rows, first {first:?}, memo {second:?}"
+    );
+    assert_eq!(rows, again.iter().map(|(_, r)| r.len()).sum::<usize>());
+    assert!(
+        second < first / 10,
+        "the memoised call ({second:?}) is not a tenth of the parse ({first:?}) - is the cache serving?"
+    );
+    // Collapsing is what keeps a long context small: ten 13 KB replies
+    // are NOT ten thousand rows. The bound is generous - it is the
+    // order of magnitude, not the exact count.
+    assert!(
+        rows < 500,
+        "a long context laid out to {rows} rows - is collapsing broken?"
+    );
+}
+
+/// The transcript remembers when it changed. `layout::blocks` is
+/// re-run on every paint, and a paint happens per keystroke and per
+/// scroll tick; re-parsing the whole transcript's Markdown each time
+/// is what made a long context laggy. A cache keyed on this counter
+/// is only sound if EVERY mutator bumps it - so this drives each one
+/// and reads the counter after. A new mutator that forgets fails here
+/// by name, with its own line in the list.
+#[test]
+fn every_transcript_mutator_bumps_the_generation() {
+    use super::block::ToolStatus;
+    fn bumped(before: u64, after: u64, what: &str) {
+        assert!(after > before, "{what} did not bump the generation");
+    }
+    let mut t = super::store::Transcript::default();
+    fn g(t: &super::store::Transcript) -> u64 {
+        t.generation()
+    }
+    let b = g(&t);
+    t.push(ChatBlock::User("hi".into()));
+    bumped(b, g(&t), "push");
+    let b = g(&t);
+    t.prepend_history(vec![ChatBlock::User("old".into())]);
+    bumped(b, g(&t), "prepend_history");
+    // A finalized response is the collapsible block; `toggle_expand`
+    // on a block that cannot expand is a no-op, and must NOT bump.
+    t.append_streaming_response(&"long enough to collapse ".repeat(20));
+    t.finalize_streaming_response();
+    let b = g(&t);
+    t.toggle_expand(0);
+    bumped(b, g(&t), "toggle_expand");
+    // A no-op MAY bump (a spurious re-parse is cheap; a MISSED bump
+    // would serve stale rows), so nothing here asserts that it does not.
+    let b = g(&t);
+    t.push_pending_tool_call("ls", "{}");
+    bumped(b, g(&t), "push_pending_tool_call");
+    let b = g(&t);
+    t.finalize_tool_call("ls", ToolStatus::Success, Some(String::new()));
+    bumped(b, g(&t), "finalize_tool_call");
+    let b = g(&t);
+    t.append_streaming_response("a");
+    bumped(b, g(&t), "append_streaming_response");
+    let b = g(&t);
+    t.finalize_streaming_response();
+    bumped(b, g(&t), "finalize_streaming_response");
+    let b = g(&t);
+    t.append_streaming_reasoning("r");
+    bumped(b, g(&t), "append_streaming_reasoning");
+    let b = g(&t);
+    t.finalize_reasoning("1s".into());
+    bumped(b, g(&t), "finalize_reasoning");
+    let b = g(&t);
+    t.push_approval("rm", "{}", "low");
+    bumped(b, g(&t), "push_approval");
+    let b = g(&t);
+    t.resolve_approval(0, ApprovalResolution::Approved);
+    bumped(b, g(&t), "resolve_approval");
+}
+
+/// The row cache: `layout::blocks` is memoised on what it reads -
+/// the transcript's generation AND the redirect texts (which are
+/// edited per keystroke and feed the rows). A cached answer is served
+/// only when both are equal to what produced it; any difference is a
+/// re-parse. This pins the hit path AND the two miss paths.
+#[test]
+fn the_row_cache_hits_on_no_change_and_misses_on_either_input() {
+    let mut app = AppState::default();
+    app.transcript.push(ChatBlock::User("hi".into()));
+    let hit = |a: &AppState| super::layout::blocks(a);
+    let (g0, r0) = (hit(&app).len(), app.transcript.generation());
+    // A keystroke in the composer: neither input moved, so this is a hit.
+    app.handle_char("x");
+    assert_eq!(hit(&app).len(), g0);
+    // The transcript moved: a miss, and the rows follow.
+    app.transcript.push(ChatBlock::User("again".into()));
+    assert_eq!(hit(&app).len(), g0 + 1);
+    assert!(app.transcript.generation() > r0);
+    // The redirect text moved: a miss, and the rows follow.
+    app.transcript.push(ChatBlock::Approval {
+        tool: "rm".into(),
+        arguments: "{}".into(),
+        risk: "low".into(),
+        resolution: ApprovalResolution::Pending,
+    });
+    let before = hit(&app).len();
+    app.redirect_texts.insert(2, "use tabs".into()); // the approval's index
+    assert_eq!(hit(&app).len(), before, "a redirect text adds no block");
+    let r = hit(&app);
+    let last = r.last().unwrap();
+    assert!(
+        last.1
+            .iter()
+            .any(|row| matches!(row, Row::Input { draft, .. } if draft == "use tabs")),
+        "the redirect text must reach the input row"
+    );
+}
