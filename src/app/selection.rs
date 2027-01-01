@@ -36,15 +36,31 @@ pub struct Selection {
 /// position in a block or row that no longer exists yields the empty
 /// string - the caller clears the selection.
 pub fn text(rows: &[Vec<Row>], sel: &Selection) -> String {
-    let (from, to) = ordered(sel);
     let mut out = String::new();
+    let mut last_block = None;
+    for (b, r, a, z) in ranges(rows, sel) {
+        let t = row_text(&rows[b][r]).unwrap_or_default();
+        if let Some(prev) = last_block {
+            out.push_str(if prev == b { "\n" } else { "\n\n" });
+        }
+        last_block = Some(b);
+        out.push_str(&slice_utf16(t, a, z));
+    }
+    out
+}
+
+/// The selected UTF-16 range of every row the selection touches, in
+/// document order: `(block, row, from, to)`. Rows with no text (the
+/// Copy button) are skipped. A stale position yields nothing. This is
+/// the ONE walk: `text` copies what this says, and the floor paints
+/// what this says, so the highlight and the clipboard cannot disagree.
+pub fn ranges(rows: &[Vec<Row>], sel: &Selection) -> Vec<(usize, usize, usize, usize)> {
+    let (from, to) = ordered(sel);
+    let mut out = Vec::new();
     for b in from.block..=to.block {
         let Some(rows) = rows.get(b) else {
-            return String::new();
+            return Vec::new();
         };
-        if b > from.block {
-            out.push_str("\n\n");
-        }
         // The first block starts at `from.row`; the last ends at
         // `to.row`; a block in between takes every row.
         let first = if b == from.block { from.row } else { 0 };
@@ -53,17 +69,13 @@ pub fn text(rows: &[Vec<Row>], sel: &Selection) -> String {
         } else {
             rows.len().saturating_sub(1)
         };
-        let mut wrote = false;
         for r in first..=last {
             let Some(row) = rows.get(r) else {
-                return String::new();
+                return Vec::new();
             };
             let Some(t) = row_text(row) else {
                 continue;
             };
-            if wrote {
-                out.push('\n');
-            }
             let units = t.encode_utf16().count();
             let (a, z) = if b == from.block && r == from.row && b == to.block && r == to.row {
                 (from.utf16 as usize, to.utf16 as usize)
@@ -74,8 +86,7 @@ pub fn text(rows: &[Vec<Row>], sel: &Selection) -> String {
             } else {
                 (0, units)
             };
-            out.push_str(&slice_utf16(t, a, z));
-            wrote = true;
+            out.push((b, r, a.min(z), z.min(units)));
         }
     }
     out

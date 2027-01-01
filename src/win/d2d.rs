@@ -197,6 +197,10 @@ pub(super) struct Frame {
     font_scale: u16,
     /// The transcript, one entry per block: its frame and its rows.
     transcript: Vec<BlockFrame>,
+    /// The selection's highlight, one UTF-16 range per text row it
+    /// touches: `(block, row, from, to)`, from `app::selection::ranges`
+    /// - the same walk the copy reads.
+    selection: Vec<(usize, usize, u32, u32)>,
     /// The transcript's palette, resolved for the theme.
     palette: app::layout::Palette,
     /// How far the transcript is scrolled up, in DIPs (0 = the top).
@@ -234,6 +238,7 @@ impl Frame {
             theme,
             font_scale: app::FontScale::BASE.basis_points(),
             transcript: Vec::new(),
+            selection: Vec::new(),
             palette: *app::layout::palette_for(&theme),
             scroll_offset: 0.0,
             composer: Vec::new(),
@@ -261,6 +266,20 @@ pub(super) fn frame(state: &app::AppState) -> Frame {
             .into_iter()
             .map(|(frame, rows)| BlockFrame { frame, rows })
             .collect(),
+        selection: state
+            .selection
+            .as_ref()
+            .map(|sel| {
+                let rows: Vec<Vec<app::layout::Row>> = app::layout::blocks(state)
+                    .into_iter()
+                    .map(|(_, rows)| rows)
+                    .collect();
+                app::selection::ranges(&rows, sel)
+                    .into_iter()
+                    .map(|(b, r, a, z)| (b, r, a as u32, z as u32))
+                    .collect()
+            })
+            .unwrap_or_default(),
         palette: *app::layout::palette_for(&state.theme),
         scroll_offset: state.scroll.resolved(),
         composer: app::layout::composer_text(state).encode_utf16().collect(),
@@ -368,6 +387,10 @@ struct FlatRow {
     input_end: Option<(Vector2, bool)>,
     /// The modal's keyboard selection.
     selected: bool,
+    /// The transcript selection's ranges in THIS row, in UTF-16
+    /// offsets into its text - painted behind the ink. Empty unless
+    /// the row is text and the selection touches it.
+    selected_ranges: Vec<(u32, u32)>,
     /// Which `Row` this flat line came from - an index into the
     /// transcript's (or modal's) rows as laid out. A wrapped text row
     /// spans several flat lines, all with the same index.
@@ -816,6 +839,7 @@ impl D2dRenderer {
                 text,
                 input_end: None,
                 selected: frame.modal_sel == Some(ti),
+                selected_ranges: Vec::new(),
                 label: if is_text {
                     None
                 } else {
@@ -1041,10 +1065,27 @@ impl D2dRenderer {
                     label,
                     input_end,
                     selected: false,
+                    selected_ranges: Vec::new(),
                     row: row_i,
                 });
                 row_i += 1;
             }
+        }
+        // The selection, onto the rows it touches: `frame.selection`
+        // names (block, row-in-block); the flat rows are one list, so
+        // the block's offset is added - the same arithmetic as
+        // `text_row_rect_px` ([PAIN] #60).
+        let mut offset = 0usize;
+        for (b, (_, rows)) in blocks.iter().enumerate() {
+            for &(sb, sr, a, z) in &frame.selection {
+                if sb == b
+                    && let Some(flat) = self.flat.get_mut(offset + sr)
+                {
+                    flat.selected_ranges.push((a, z));
+                }
+            }
+            let _ = rows.len();
+            offset += rows.len();
         }
         self.transcript_blocks = blocks;
         Ok(())
@@ -1827,6 +1868,41 @@ fn draw_rows(
                     if let Some(i) = row.text
                         && let Some(l) = layouts.get(i)
                     {
+                        // The selection, behind the glyphs: DirectWrite's
+                        // own rects for the range - one per line the
+                        // range spans, so a wrapped selection follows
+                        // its wrap.
+                        if !row.selected_ranges.is_empty() {
+                            target.fill.SetColor(&color(palette.selection));
+                            for &(a, z) in &row.selected_ranges {
+                                // A range spans at most one rect per
+                                // line; 64 lines is beyond any row here.
+                                let mut rects = [DWRITE_HIT_TEST_METRICS::default(); 64];
+                                let mut n = 0u32;
+                                if l.HitTestTextRange(
+                                    a,
+                                    z - a,
+                                    origin_x,
+                                    origin_y,
+                                    Some(&mut rects),
+                                    &mut n,
+                                )
+                                .is_ok()
+                                {
+                                    for hm in rects.iter().take(n as usize) {
+                                        target.rt.FillRectangle(
+                                            &D2D_RECT_F {
+                                                left: hm.left,
+                                                top: hm.top,
+                                                right: hm.left + hm.width,
+                                                bottom: hm.top + hm.height,
+                                            },
+                                            &target.fill,
+                                        );
+                                    }
+                                }
+                            }
+                        }
                         target.rt.DrawTextLayout(
                             Vector2 {
                                 x: origin_x,
@@ -2192,6 +2268,7 @@ mod transcript_tests {
                 text: Some(0),
                 label: None,
                 selected: false,
+                selected_ranges: Vec::new(),
                 row: 0,
             },
             FlatRow {
@@ -2202,6 +2279,7 @@ mod transcript_tests {
                 text: None,
                 label: None,
                 selected: false,
+                selected_ranges: Vec::new(),
                 row: 0,
             },
             FlatRow {
@@ -2212,6 +2290,7 @@ mod transcript_tests {
                 text: None,
                 label: None,
                 selected: false,
+                selected_ranges: Vec::new(),
                 row: 0,
             },
             FlatRow {
@@ -2222,6 +2301,7 @@ mod transcript_tests {
                 text: None,
                 label: None,
                 selected: false,
+                selected_ranges: Vec::new(),
                 row: 0,
             },
         ];

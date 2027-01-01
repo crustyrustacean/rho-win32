@@ -485,6 +485,9 @@ pub struct Palette {
     pub divider: Rgba,
     /// Fenced code block background fill.
     pub code_bg: Rgba,
+    /// The transcript selection's highlight, painted BEHIND the ink -
+    /// translucent, so the glyphs show through it.
+    pub selection: Rgba,
     /// Inline code background / accent tint.
     pub code_inline_bg: Rgba,
     /// Accent colour for links and blockquote bars.
@@ -552,6 +555,7 @@ pub const DARK_PALETTE: Palette = Palette {
     divider: Rgba(0x38, 0x38, 0x38, 255),
     code_bg: Rgba(0x28, 0x28, 0x2d, 255),
     code_inline_bg: Rgba(0x33, 0x33, 0x3a, 255),
+    selection: Rgba(0x6e, 0xa8, 0xfe, 0x66),
     accent: Rgba(0x6e, 0xa8, 0xfe, 255),
 };
 
@@ -590,6 +594,7 @@ pub const LIGHT_PALETTE: Palette = Palette {
     divider: Rgba(0xd2, 0xd2, 0xd2, 255),
     code_bg: Rgba(0xe8, 0xea, 0xee, 255),
     code_inline_bg: Rgba(0xdf, 0xe2, 0xe8, 255),
+    selection: Rgba(0x1f, 0x5f, 0xb8, 0x40),
     accent: Rgba(0x1f, 0x5f, 0xb8, 255),
 };
 

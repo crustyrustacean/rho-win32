@@ -1280,6 +1280,11 @@ fn handle_composer_key(s: &mut AppState, event: KeyEvent) -> Effects {
         Escape => {
             if s.busy {
                 s.abort()
+            } else if s.selection.take().is_some() {
+                // Idle, and something is selected: Escape ends the
+                // selection. Abort, a panel and the redirect box all
+                // claim Escape first.
+                Effects::one(Effect::Repaint)
             } else {
                 Effects::none()
             }
@@ -1881,10 +1886,25 @@ impl AppState {
         self.selection_anchor = Some(at);
     }
 
-    /// The mouse, held down, moved to `at`. Nothing is selected until
-    /// it comes up: the text is captured once, at the end, from the
-    /// laid-out rows - not re-read per move under a streaming reply.
-    pub fn selection_extend(&mut self, _at: selection::Pos) {}
+    /// The mouse, held down, moved to `at`. The selection FOLLOWS the
+    /// mouse so the highlight is live - but its text is left empty
+    /// until `selection_end`, which captures it once, from the laid-out
+    /// rows, so a streaming reply growing under the highlight cannot
+    /// change what a copy of a finished sweep means.
+    pub fn selection_extend(&mut self, at: selection::Pos) {
+        let Some(anchor) = self.selection_anchor else {
+            return;
+        };
+        if anchor == at {
+            self.selection = None;
+            return;
+        }
+        self.selection = Some(selection::Selection {
+            anchor,
+            focus: at,
+            text: String::new(),
+        });
+    }
 
     /// The drag was abandoned - the mouse came up off the transcript.
     /// The press is forgotten; an existing selection is left alone.

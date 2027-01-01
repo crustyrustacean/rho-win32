@@ -789,6 +789,7 @@ fn on_lbutton_drag(hwnd: HWND, lparam: LPARAM) {
         .with_bundle(|b| {
             b.renderer
                 .transcript_pos(at, b.renderer.scrolled_by())
+                .map(|p| b.state.selection_extend(p))
                 .is_some()
         })
         .unwrap_or(false);

@@ -512,6 +512,22 @@ impl Bitmap {
             > 60
     }
 
+    /// How many pixels inside `r` differ between two captures - the
+    /// highlight's own account, read as pixels: a tint behind the
+    /// glyphs changes nearly every pixel of the swept rect, and an
+    /// unpainted one changes none.
+    pub fn changed(&self, other: &Bitmap, r: RECT) -> usize {
+        let mut n = 0;
+        for y in r.top.max(0)..r.bottom.min(self.h) {
+            for x in r.left.max(0)..r.right.min(self.w) {
+                if self.rgb(x, y) != other.rgb(x, y) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
     pub fn count_ink(&self, r: RECT, paper: (u8, u8, u8)) -> usize {
         let mut n = 0;
         for y in r.top.max(0)..r.bottom.min(self.h) {

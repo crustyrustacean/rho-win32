@@ -3,7 +3,10 @@
 
 use super::block::ChatBlock;
 use super::layout::Row;
-use super::{AppState, Command, Effect, handle_command, layout, selection};
+use super::{
+    AppState, Command, Effect, Key, KeyEvent, Modifiers, handle_command, handle_key, layout,
+    selection,
+};
 
 /// A transcript with two one-row messages, so positions are easy to
 /// name and nothing hides in a wrap.
@@ -276,10 +279,8 @@ fn a_drag_from_a_to_b_selects_the_text_between_them() {
     };
     s.selection_anchor(a);
     s.selection_extend(b);
-    assert!(
-        s.selection.is_none(),
-        "nothing is selected until the mouse comes up"
-    );
+    // The highlight follows the mouse; the TEXT waits for the release.
+    assert_eq!(s.selection.as_ref().map(|sel| sel.text.as_str()), Some(""));
     s.selection_end(b, &all_rows(&s));
     assert_eq!(
         s.selection.as_ref().map(|sel| sel.text.as_str()),
@@ -321,4 +322,123 @@ fn a_drag_back_to_its_start_clears() {
     });
     s.selection_end(a, &all_rows(&s));
     assert!(s.selection.is_none());
+}
+
+/// What the floor paints: for each row the selection touches, the
+/// UTF-16 range within that row that is selected. A row wholly inside
+/// is 0..len; a row at an end is sliced.
+#[test]
+fn the_ranges_of_a_selection_are_per_row() {
+    let s = two_messages();
+    let (r2, r3) = (text_row(&s, 2), text_row(&s, 3));
+    let sel = select(
+        &s,
+        selection::Pos {
+            block: 2,
+            row: r2,
+            utf16: 6,
+        },
+        selection::Pos {
+            block: 3,
+            row: r3,
+            utf16: 5,
+        },
+    );
+    let rows = all_rows(&s);
+    let ranges = selection::ranges(&rows, &sel);
+    // The Copy button rows have no text and are skipped.
+    assert_eq!(
+        ranges,
+        vec![
+            (2, r2, 6, 16), // "beta gamma": 6..16 of 16 units
+            (3, r3, 0, 5),  // "delta"
+        ]
+    );
+}
+
+/// A selection inside one row is one range, sliced at both ends.
+#[test]
+fn the_ranges_of_a_selection_inside_one_row() {
+    let s = two_messages();
+    let r = text_row(&s, 2);
+    let sel = select(
+        &s,
+        selection::Pos {
+            block: 2,
+            row: r,
+            utf16: 6,
+        },
+        selection::Pos {
+            block: 2,
+            row: r,
+            utf16: 10,
+        },
+    );
+    assert_eq!(selection::ranges(&all_rows(&s), &sel), vec![(2, r, 6, 10)]);
+}
+
+/// Escape with a selection and nothing running: clears it, and repaints.
+#[test]
+fn escape_clears_a_selection_when_nothing_else_claims_it() {
+    let mut s = two_messages();
+    s.composer.refocus();
+    s.selection = Some(select(
+        &s,
+        selection::Pos {
+            block: 2,
+            row: text_row(&s, 2),
+            utf16: 6,
+        },
+        selection::Pos {
+            block: 2,
+            row: text_row(&s, 2),
+            utf16: 10,
+        },
+    ));
+    let effects = handle_key(
+        &mut s,
+        KeyEvent {
+            key: Key::Escape,
+            modifiers: Modifiers::default(),
+            repeat: false,
+        },
+    );
+    assert!(s.selection.is_none(), "Escape ends the selection");
+    assert!(
+        effects.iter().any(|e| matches!(e, Effect::Repaint)),
+        "{effects:?}"
+    );
+}
+
+/// Escape while a turn runs is still Abort, selection or no selection.
+#[test]
+fn escape_while_busy_still_aborts_rather_than_clearing() {
+    let mut s = two_messages();
+    s.composer.refocus();
+    s.selection = Some(select(
+        &s,
+        selection::Pos {
+            block: 2,
+            row: text_row(&s, 2),
+            utf16: 6,
+        },
+        selection::Pos {
+            block: 2,
+            row: text_row(&s, 2),
+            utf16: 10,
+        },
+    ));
+    s.busy = true;
+    handle_key(
+        &mut s,
+        KeyEvent {
+            key: Key::Escape,
+            modifiers: Modifiers::default(),
+            repeat: false,
+        },
+    );
+    assert!(
+        s.selection.is_some(),
+        "Abort took Escape; the selection stays"
+    );
 }

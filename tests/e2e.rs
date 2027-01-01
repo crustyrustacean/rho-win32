@@ -24,6 +24,7 @@ use rho_win32::app::Command;
 use support::App;
 use support::id_of;
 use support::win;
+use windows::Win32::Foundation::RECT;
 
 /// The harness testing itself, on THIS app: the capture is the client
 /// area at the client's size, the paper is a palette colour, and the
@@ -715,6 +716,112 @@ fn typed_text_reaches_the_composer_and_enter_sends_it() {
             Ok(())
         },
     );
+}
+
+/// The highlight is DRAWN: after a drag, the swept rect's pixels
+/// change against a capture taken before it - nearly all of them, the
+/// tint behind the glyphs - and a plain click puts them back.
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn a_selection_is_painted_as_a_highlight_that_a_click_clears() {
+    support::run(
+        "selection: a drag paints a highlight; a click clears it",
+        || {
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            app.type_text("abcdefghij");
+            app.key(0x0D);
+            app.wait_text("The function is empty.")?;
+            app.sync();
+            let (x, y, w, h) = support::wait_for(
+                "the user message's text row (block 1; the info line is 0)",
+                support::secs(5),
+                || app.text_row_rect(1),
+            )?;
+            let (y0, x0, x1) = (y + h / 2, x + w / 4, x + 3 * w / 4);
+            let swept = RECT {
+                left: x0,
+                top: y,
+                right: x1,
+                bottom: y + h,
+            };
+            let before = win::capture(app.hwnd)?;
+            app.drag(x0, y0, x1, y0);
+            // A condition, not a sleep: the paint lands when it lands.
+            let lit = support::wait_for(
+                "the swept rect to change against the capture before the drag",
+                support::secs(5),
+                || {
+                    let now = win::capture(app.hwnd).ok()?;
+                    let changed = before.changed(&now, swept);
+                    (changed > 0).then_some(changed)
+                },
+            )?;
+            let area = (swept.right - swept.left) * (swept.bottom - swept.top);
+            assert!(
+                lit as f32 / area as f32 > 0.5,
+                "most of the swept rect is tinted: {lit} of {area}"
+            );
+            // A plain click clears it: the pixels go back.
+            app.click(x1 + 40, y0);
+            support::wait_for(
+                "the swept rect to return to what it was",
+                support::secs(5),
+                || {
+                    let now = win::capture(app.hwnd).ok()?;
+                    (before.changed(&now, swept) == 0).then_some(())
+                },
+            )?;
+            Ok(())
+        },
+    );
+}
+
+/// The highlight is LIVE: it appears while the button is still held,
+/// before any release - the drag's whole point is seeing what you have.
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn the_highlight_follows_the_mouse_before_the_release() {
+    support::run("selection: the highlight is live during the drag", || {
+        let app = App::launch_fake(&[])?;
+        app.wait_title("Connected")?;
+        app.type_text("abcdefghij");
+        app.key(0x0D);
+        app.wait_text("The function is empty.")?;
+        app.sync();
+        let (x, y, w, h) = support::wait_for(
+            "the user message's text row (block 1; the info line is 0)",
+            support::secs(5),
+            || app.text_row_rect(1),
+        )?;
+        let (y0, x0, x1) = (y + h / 2, x + w / 4, x + 3 * w / 4);
+        let swept = RECT {
+            left: x0,
+            top: y,
+            right: x1,
+            bottom: y + h,
+        };
+        let before = win::capture(app.hwnd)?;
+        // Press and move - and STOP. No release yet.
+        win::button_down(app.hwnd, x0, y0);
+        win::mouse_move(app.hwnd, x1, y0);
+        let lit = support::wait_for(
+            "the swept rect to change while the button is still down",
+            support::secs(5),
+            || {
+                let now = win::capture(app.hwnd).ok()?;
+                let changed = before.changed(&now, swept);
+                (changed > 0).then_some(changed)
+            },
+        )?;
+        let area = (swept.right - swept.left) * (swept.bottom - swept.top);
+        assert!(
+            lit as f32 / area as f32 > 0.5,
+            "most of the swept rect is tinted mid-drag: {lit} of {area}"
+        );
+        win::button_up(app.hwnd, x1, y0);
+        Ok(())
+    });
 }
 
 /// The handoff's second slice: a left-drag across a message's text
