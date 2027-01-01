@@ -5,9 +5,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-Tables render as grids, session import and export: a conversation from another project becomes a new,
-independent copy in this one, and a conversation can be taken out of it as
-its native archive - and the window's own words say what happened to it.
+Nothing yet.
+
+## [0.7.0] - 2027-01-01
+
+Tables render as grids, sessions import and export, and the window says why
+rho left.
 
 ### Added
 - **File > Import session...** opens the common file dialog for a rho
@@ -41,6 +44,31 @@ its native archive - and the window's own words say what happened to it.
   it advertises the feature, makes a copy, lists it, and refuses an
   archive containing "bad" with a record number.
 
+### Fixed
+
+- **The window's diagnostics go to a file, and rho's exit is reported.** A
+  GUI-subsystem process has no stdout or stderr, so the floor's
+  `eprintln!`s went nowhere - and anything that opened a console showed an
+  empty window that stole focus. Now: `%LOCALAPPDATA%\rho-win32\window.log`
+  (rotated at 1 MiB) carries the window's notes and rho's stderr; and when
+  the child leaves, a reaper waits for its exit code, the transcript says
+  `rho process exited (code 2).` and quotes the last lines of its stderr -
+  the one place a child that died before `ready` can say why. `[PAIN] #68`.
+
+- **Markdown tables** render as a grid instead of raw pipes across wrapped
+  paragraphs. The parser emits a `Table` block (escaped and code-span pipes
+  honoured, the `:---:` alignment row read per column, a table ends at a block
+  boundary); the app carries it as one row whose text is the canonical TSV,
+  so `visible_text`, selection and the clipboard all read one string; the
+  floor measures each cell at its natural width and reflows the same layout
+  at its column's width (bold header and inline spans intact), with a
+  `table_widths` that fills, then shrinks with a floor, then splits evenly.
+  Zebra bands, a header rule in the ink, hairlines, a frame. A drag across
+  two cells copies `a\tb` - what a spreadsheet expects. Two parser fixes
+  came out of the review: the emphasis scanners split a multibyte character
+  after a backslash (`[PAIN] #66`), and the synthetic-cell padding budget is
+  per response, not per table.
+
 ## [0.6.0] - 2027-01-01
 
 The transcript becomes selectable, every message carries its source, and a
@@ -62,32 +90,14 @@ long context no longer lags.
 - A harness query for the transcript selection (`MSG_QUERY_SELECTION`):
   anchor, focus and text as the app holds them, to the UTF-16 unit.
 
-### Fixed
-
-- **The window's diagnostics go to a file, and rho's exit is reported.** A
-  GUI-subsystem process has no stdout or stderr, so the floor's
-  `eprintln!`s went nowhere - and anything that opened a console showed an
-  empty window that stole focus. Now: `%LOCALAPPDATA%\rho-win32\window.log`
-  (rotated at 1 MiB) carries the window's notes and rho's stderr; and when
-  the child leaves, a reaper waits for its exit code, the transcript says
-  `rho process exited (code 2).` and quotes the last lines of its stderr -
-  the one place a child that died before `ready` can say why. `[PAIN] #68`.
-
-- **Markdown tables** render as a grid instead of raw pipes across wrapped
-  paragraphs. The parser emits a `Table` block (escaped and code-span pipes
-  honoured, the `:---:` alignment row read per column, a table ends at a block
-  boundary); the app carries it as one row whose text is the canonical TSV,
-  so `visible_text`, selection and the clipboard all read one string; the
-  floor measures each cell at its natural width and reflows the same layout
-  at its column's width (bold header and inline spans intact), with a
-  `table_widths` that fills, then shrinks with a floor, then splits evenly.
-  Zebra bands, a header rule in the ink, hairlines, a frame. A drag across
-  two cells copies `a	b` - what a spreadsheet expects. Two parser fixes
-  came out of the review: the emphasis scanners split a multibyte character
-  after a backslash (`[PAIN] #66`), and the synthetic-cell padding budget is
-  per response, not per table.
-
-
+- `fake-rho` answers `exportSession` with a two-line archive, advertises
+  `sessionExport` and `sessionId` under `RHO_FAKE_IMPORT=1`, and with
+  `RHO_FAKE_DIE=1` dies as the real rho does on an unknown argument (exit
+  2, the reason on stderr) for the exit-report scenario.
+- Harness: `child_texts` / `child_by_class` (the Save dialog's file-name
+  box has control id 0 on this Windows), the header-rule pixel predicate
+  that names a rule (ink, same-direction standoff, thin) rather than "a
+  change" (`[PAIN] #67`), and the exit-report scenario.
 ### Fixed
 - **A refused clipboard write loses nothing, and says so.** The clipboard
   helper opened once and gave up silently if another process held it; a

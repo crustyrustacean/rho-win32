@@ -243,9 +243,12 @@ one, in the order the need will be felt:
 - The feature list in the README, in the order the plan in `.plans/`
   laid it out: rpc → blocks → usage → history → the event state machine
   → the subprocess → the harness → layout and rendering → the modals.
-- **Markdown.** egui gets it from `egui_commonmark`; there is no
-  Direct2D equal. Responses render as wrapped text with fenced code in
-  monospace. Stated in the README's limitations, not discovered at the end.
+- **Markdown** is hand-rolled (`app/markdown.rs`): headings, lists,
+  blockquotes, fenced code, inline styles, and - since 0.7.0 - tables
+  (`MdBlock::Table` → one `Row::Table`, measured twice on the floor in
+  `win/d2d/table.rs`). No links are clickable yet; no images. The
+  handoff's next slices (attach a transcript for review, screenshots)
+  are in `rho-coding-agent/HANDOFF-STATUS.md`.
 - **What proves useful in an app goes back in.** The empty-accelerator
   fix ([PAIN] #57) and the "decide inside, act outside" scar ([PAIN] #58)
   belong in the starter too; they go back when more than one app wants

@@ -53,7 +53,9 @@ real window. The list is the plan as much as the record.)
   sibling checkout's release build is what the e2e harness uses:
   `..\rho-coding-agent\target\release\rho.exe`. Note that a `rho` on the
   PATH may be older than the protocol this app speaks (`getHistory`,
-  `fork`, `listBranches` arrived after 0.33).
+  `fork`, `listBranches` arrived after 0.33; `importSession`,
+  `exportSession` and `getState.sessionId` after 0.95.0 - an older rho
+  keeps working, the window just does not offer import or export).
 - Rust toolchain, edition 2024, and the Windows SDK's `rc.exe` (for the
   icon; `build.rs` fails the build without it, on purpose).
 - The pre-push hook, once per clone - git only looks in `.git/hooks` by
