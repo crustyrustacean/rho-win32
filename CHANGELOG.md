@@ -64,6 +64,15 @@ long context no longer lags.
 
 ### Fixed
 
+- **The window's diagnostics go to a file, and rho's exit is reported.** A
+  GUI-subsystem process has no stdout or stderr, so the floor's
+  `eprintln!`s went nowhere - and anything that opened a console showed an
+  empty window that stole focus. Now: `%LOCALAPPDATA%ho-win32\window.log`
+  (rotated at 1 MiB) carries the window's notes and rho's stderr; and when
+  the child leaves, a reaper waits for its exit code, the transcript says
+  `rho process exited (code 2).` and quotes the last lines of its stderr -
+  the one place a child that died before `ready` can say why. `[PAIN] #68`.
+
 - **Markdown tables** render as a grid instead of raw pipes across wrapped
   paragraphs. The parser emits a `Table` block (escaped and code-span pipes
   honoured, the `:---:` alignment row read per column, a table ends at a block
