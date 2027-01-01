@@ -11,8 +11,11 @@
 // Public API:
 //
 //   pick(owner, &Picker) -> Option<String>
-//   choose_open_file(owner, &FileFilter) -> Option<PathBuf>
+//   choose_open_file(owner, &[FileFilter]) -> Option<PathBuf>
 //                    the common Open dialog; None when cancelled
+//   choose_save_file(owner, &[FileFilter], suggested) -> Option<PathBuf>
+//                    the common Save dialog, `suggested` pre-filled; None when
+//                    cancelled
 //
 // [PAIN] #20/#21: this runs a nested modal message loop while up, so the
 // caller must hold NO borrow into AppState across `pick`. Everything it
@@ -29,7 +32,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::Dialogs::{
-    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
+    OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
@@ -98,6 +102,54 @@ pub(super) fn choose_open_file(owner: HWND, filters: &[FileFilter]) -> Option<st
         let err = unsafe { windows::Win32::UI::Controls::Dialogs::CommDlgExtendedError() };
         if err.0 != 0 {
             eprintln!("file dialog failed: CommDlgExtendedError = {:#x}", err.0);
+        }
+        return None;
+    }
+    let len = file.iter().position(|&u| u == 0).unwrap_or(file.len());
+    Some(std::path::PathBuf::from(String::from_utf16_lossy(
+        &file[..len],
+    )))
+}
+
+/// The common Save dialog: `suggested` pre-fills the file box, and the
+/// dialog asks before an overwrite (the floor still refuses one - see
+/// `import::write_archive`; the prompt is courtesy, the refusal is the rule).
+/// [PAIN] #19/#20 as above.
+pub(super) fn choose_save_file(
+    owner: HWND,
+    filters: &[FileFilter],
+    suggested: &str,
+) -> Option<std::path::PathBuf> {
+    let mut buffer: Vec<u16> = Vec::new();
+    for f in filters {
+        buffer.extend(f.label.encode_utf16());
+        buffer.push(0);
+        buffer.extend(f.pattern.encode_utf16());
+        buffer.push(0);
+    }
+    buffer.push(0);
+    let mut file = vec![0u16; MAX_PATH_UNITS];
+    for (slot, unit) in file.iter_mut().zip(suggested.encode_utf16()) {
+        *slot = unit;
+    }
+    let mut ofn = OPENFILENAMEW {
+        // [PAIN] #19: the dialog versions by this size; it must be exact.
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner,
+        lpstrFilter: PCWSTR::from_raw(buffer.as_ptr()),
+        lpstrFile: PWSTR::from_raw(file.as_mut_ptr()),
+        nMaxFile: MAX_PATH_UNITS as u32,
+        Flags: OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    // SAFETY: as `choose_open_file`: fully initialised, correctly sized,
+    // every pointer outliving the call; nothing borrowed across the pump.
+    let ok = unsafe { GetSaveFileNameW(&mut ofn) };
+    if !ok.as_bool() {
+        // SAFETY: plain query, no arguments.
+        let err = unsafe { windows::Win32::UI::Controls::Dialogs::CommDlgExtendedError() };
+        if err.0 != 0 {
+            eprintln!("save dialog failed: CommDlgExtendedError = {:#x}", err.0);
         }
         return None;
     }

@@ -87,10 +87,12 @@ fn import_session_is_on_the_file_menu_beside_open() {
         .collect();
     assert_eq!(
         labels,
+        // Export sits after Import; both before Exit.
         vec![
             "New session",
             "Open session...",
             "Import session...",
+            "Export session...",
             "Exit"
         ]
     );

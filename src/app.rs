@@ -45,6 +45,9 @@ pub mod usage;
 mod composer_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod export_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod font_scale_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -410,6 +413,16 @@ pub struct AppState {
     /// The path of a just-imported copy, for the next `listSessions` reply
     /// to pre-select. Set by the import reply, consumed by the list reply.
     pub import_selection: Option<String>,
+    /// Whether rho can export the active session (`features.sessionExport`).
+    /// `false` until a state reply says so; missing means unavailable.
+    pub can_export: bool,
+    /// The active session's id, from `getState.sessionId`; empty until a
+    /// state reply. Names the export's suggested file.
+    pub session_id: String,
+    /// Where the operator asked the export to be saved, between the Save
+    /// dialog and the export reply. Set by the chosen path, consumed by the
+    /// reply so the floor can write the archive straight there.
+    pub export_path: Option<String>,
     /// The Stats and Context modals' body: the last stats reply, as
     /// sections. Empty until one arrives (the modal says so).
     pub stats_body: Vec<usage::StatSection>,
@@ -528,6 +541,9 @@ impl Default for AppState {
             tools: Vec::new(),
             max_import_bytes: None,
             import_selection: None,
+            can_export: false,
+            session_id: String::new(),
+            export_path: None,
             stats_body: Vec::new(),
             roster_generation: 0,
             history_generation: 0,
@@ -621,6 +637,13 @@ pub struct FileFilter {
     pub pattern: &'static str,
 }
 
+/// The type list for Export session: rho's native archive. (Save offers
+/// one row; the operator can still type any name.)
+pub const EXPORT_FILTERS: &[FileFilter] = &[FileFilter {
+    label: "rho session (JSONL)",
+    pattern: "*.jsonl",
+}];
+
 /// The type list for Import session: rho's native archive, then anything,
 /// so an archive with an unusual extension can still be picked. The floor
 /// encodes it ([PAIN] #19); the words stay here.
@@ -673,6 +696,18 @@ pub enum Effect {
     /// Read the archive at `path` (bounded) and feed the text, or the
     /// reason it could not be read, back through [`handle_import_file_read`].
     ReadImportFile { path: String },
+    /// Open the native Save dialog with `suggested` pre-filled, and feed
+    /// the chosen path (or `None`, cancelled) back through
+    /// [`handle_export_file_chosen`]. Nothing is sent until a path is chosen.
+    PickExportFile { suggested: String },
+    /// Write `jsonl` to `path` - never over an existing file - and feed
+    /// the result back through [`handle_export_written`]: `entry_count`
+    /// rides along so the success line can say what the archive holds.
+    WriteExportFile {
+        path: String,
+        jsonl: String,
+        entry_count: u64,
+    },
 }
 
 /// A handler's whole answer: zero or more [`Effect`]s, in execution order.
@@ -1500,6 +1535,9 @@ pub enum Command {
     /// File > Import session...: picks a file, confirms, imports it as a
     /// new copy and offers it in the session list.
     ImportSession,
+    /// File > Export session...: asks where to save, exports the active
+    /// session there as its native JSONL, and says so.
+    ExportSession,
     /// Close the window, which ends the message loop.
     Exit,
     /// Edit > Cut: copies the active input draft and clears it.
@@ -1542,6 +1580,7 @@ impl Command {
         Command::NewSession,
         Command::ListSessions,
         Command::ImportSession,
+        Command::ExportSession,
         Command::Exit,
         Command::Cut,
         Command::Copy,
@@ -1610,6 +1649,7 @@ pub const MENUS: &[Menu] = &[
             item("New session", None, Command::NewSession),
             item("Open session...", None, Command::ListSessions),
             item("Import session...", None, Command::ImportSession),
+            item("Export session...", None, Command::ExportSession),
             MenuEntry::Separator,
             item("Exit", None, Command::Exit),
         ],
@@ -1871,6 +1911,64 @@ fn import_warning(path: &str) -> Notice {
     n
 }
 
+/// File > Export session...: the gates come first, each with its own
+/// words, and only then does the floor open the Save dialog. Nothing is
+/// sent until the operator has chosen a path.
+pub fn handle_export_command(s: &mut AppState) -> Effects {
+    // rho would queue the export behind the turn (its worker is serial),
+    // but a wait with no word is the thing this gate exists to prevent.
+    if s.busy {
+        return Effects::one(Effect::Report(Notice::warning(
+            "Export session",
+            "A turn is running. Let it finish, or abort it, before exporting the session.".into(),
+        )));
+    }
+    if !s.can_export {
+        return Effects::one(Effect::Report(Notice::warning(
+            "Export session",
+            "This rho cannot export sessions. It needs a newer rho (one that reports `sessionExport` in `getState`)."
+                .into(),
+        )));
+    }
+    Effects::one(Effect::PickExportFile {
+        suggested: format!("rho-{}.jsonl", s.session_id),
+    })
+}
+
+/// The Save dialog closed: `None` is a cancel and does nothing. A chosen
+/// path is remembered and the export is asked for - in that order, so the
+/// reply finds where to put the archive.
+pub fn handle_export_file_chosen(s: &mut AppState, path: Option<String>) -> Effects {
+    let Some(path) = path else {
+        return Effects::none();
+    };
+    s.export_path = Some(path);
+    Effects::one(s.send(rpc::RequestKind::ExportSession))
+}
+
+/// The floor wrote the archive (or could not). A failure is a box naming
+/// the file and the reason, and nothing else changes - the session is
+/// untouched, the draft is untouched. A success is a transcript line.
+pub fn handle_export_written(
+    s: &mut AppState,
+    path: String,
+    written: Result<u64, String>,
+    entry_count: u64,
+) -> Effects {
+    match written {
+        Ok(_) => {
+            s.push_block(block::ChatBlock::Info(format!(
+                "Exported the session ({entry_count} entries) to {path}."
+            )));
+            Effects::one(Effect::Repaint)
+        }
+        Err(reason) => Effects::one(Effect::Report(Notice::error(
+            "Export session",
+            format!("Could not write {path}: {reason}"),
+        ))),
+    }
+}
+
 /// The user accepted an item in a native Win32 picker dialog.
 pub fn handle_picker_result(s: &mut AppState, kind: PickerKind, value: String) -> Effects {
     match kind {
@@ -2063,6 +2161,7 @@ pub fn handle_command(s: &mut AppState, command: Command) -> Effects {
         Command::Providers => Effects::one(s.send(rpc::RequestKind::ListProviders)),
         Command::ListSessions => Effects::one(s.send(rpc::RequestKind::ListSessions)),
         Command::ImportSession => handle_import_command(s),
+        Command::ExportSession => handle_export_command(s),
         Command::Tools => Effects::one(s.send(rpc::RequestKind::ListTools)),
         Command::Branches => s.request_roster(true),
         Command::Compact => handle_action(s, layout::Action::Compact),

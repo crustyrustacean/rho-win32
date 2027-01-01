@@ -971,6 +971,23 @@ fn execute_one(hwnd: HWND, effect: Effect) {
             let yes = matches!(message::ask(hwnd, &notice), message::Answer::Yes);
             decide(hwnd, |s| app::handle_import_confirmed(s, path.clone(), yes));
         }
+        // Export session: the Save dialog, then the write - each on the
+        // floor's side, each reporting back through a pure handler.
+        Effect::PickExportFile { suggested } => {
+            let chosen = dialog::choose_save_file(hwnd, app::EXPORT_FILTERS, &suggested)
+                .map(|p| p.display().to_string());
+            decide(hwnd, |s| app::handle_export_file_chosen(s, chosen));
+        }
+        Effect::WriteExportFile {
+            path,
+            jsonl,
+            entry_count,
+        } => {
+            let written = import::write_archive(std::path::Path::new(&path), &jsonl);
+            decide(hwnd, |s| {
+                app::handle_export_written(s, path.clone(), written, entry_count)
+            });
+        }
         Effect::ReadImportFile { path } => {
             // Bounded by the limit rho advertised: a file that grew between
             // the pick and the read still cannot balloon the read.

@@ -328,6 +328,15 @@ impl AppState {
                         format!("rho refused the archive: {error}"),
                     )))
                 }
+                // rho refused the export (ephemeral session, a torn file,
+                // past the limit). A box; nothing was written.
+                RequestKind::ExportSession => {
+                    self.export_path = None;
+                    Effects::one(Effect::Report(super::Notice::error(
+                        "Export session",
+                        format!("rho could not export the session: {error}"),
+                    )))
+                }
                 _ => {
                     self.push_block(ChatBlock::Info(format!(
                         "⚠ {} failed: {error}",
@@ -508,6 +517,7 @@ impl AppState {
             RequestKind::ListProviders => self.on_list_providers(result),
             RequestKind::ListSessions => self.on_list_sessions(result),
             RequestKind::ImportSession { .. } => self.on_import_session(result),
+            RequestKind::ExportSession => self.on_export_session(result),
             RequestKind::ListTools => self.on_list_tools(result),
             RequestKind::GetHistory { generation, cursor } => {
                 self.on_get_history(generation, cursor, result)
@@ -648,6 +658,12 @@ impl AppState {
         // and the limit are both additive fields an older rho omits, and
         // missing reads as unavailable. Re-read on every state: a model
         // or backend switch can change what the server supports.
+        self.session_id = jstr(Some(&result), "sessionId");
+        self.can_export = result
+            .get("features")
+            .and_then(|f| f.get("sessionExport"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         self.max_import_bytes = result
             .get("features")
             .and_then(|f| f.get("sessionTransfer"))
@@ -671,6 +687,25 @@ impl AppState {
         )));
         self.import_selection = Some(path);
         Effects::one(self.send(RequestKind::ListSessions))
+    }
+
+    /// rho exported the session: hand the archive to the floor, to write
+    /// where the operator chose. The archive is not kept in state - it
+    /// goes straight from the reply to the file, and `export_path` is
+    /// consumed here. The floor reports the write back.
+    fn on_export_session(&mut self, result: Value) -> Effects {
+        let jsonl = jstr(Some(&result), "jsonl");
+        match self.export_path.take() {
+            Some(path) => Effects::one(Effect::WriteExportFile {
+                path,
+                jsonl,
+                entry_count: ju64(Some(&result), "entryCount"),
+            }),
+            None => Effects::one(Effect::Report(super::Notice::error(
+                "Export session",
+                "rho returned the session, but no path was chosen for it.".into(),
+            ))),
+        }
     }
 
     /// Sorted by provider then id. A pending Choose model opens the

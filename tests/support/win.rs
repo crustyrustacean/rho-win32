@@ -416,27 +416,63 @@ pub fn find_by_class(pid: u32, class: &str) -> Option<HWND> {
 /// The text of the first child of `h` with control id `id`. A message
 /// box's body is `0xFFFF`; its buttons are their ids (IDOK = 1...).
 pub fn child_text(h: HWND, id: i32) -> Option<String> {
+    child_texts(h, id).into_iter().next()
+}
+
+/// The text of EVERY child of `h` with control id `id`, outermost first -
+/// a common dialog's file-name ComboBox (1148) and the Edit inside it
+/// share the id, and only the Edit holds what the operator sees.
+pub fn child_texts(h: HWND, id: i32) -> Vec<String> {
     // SAFETY: `EnumChildWindows` with an out-param that outlives the call.
     unsafe {
-        let mut state = (id, None::<String>);
+        let mut state = (id, Vec::<String>::new());
         let _ = EnumChildWindows(
             Some(h),
             Some(cb_child),
             LPARAM(&mut state as *mut _ as isize),
         );
-        return state.1;
-
-        unsafe extern "system" fn cb_child(c: HWND, l: LPARAM) -> windows::core::BOOL {
-            // SAFETY: `l` is the `&mut (i32, Option)` the caller pinned.
-            let (want, found) = unsafe { &mut *(l.0 as *mut (i32, Option<String>)) };
-            // SAFETY: `c` is a live child HWND.
-            if unsafe { GetDlgCtrlID(c) } == *want {
-                *found = Some(text(c));
-                return false.into();
-            }
-            true.into()
-        }
+        state.1
     }
+}
+
+/// The first descendant of `h` whose window class is `class`.
+pub fn child_by_class(h: HWND, class: &str) -> Option<HWND> {
+    // SAFETY: `EnumChildWindows` with an out-param that outlives the call.
+    unsafe {
+        let mut state = (class, None::<HWND>);
+        let _ = EnumChildWindows(
+            Some(h),
+            Some(cb_class),
+            LPARAM(&mut state as *mut _ as isize),
+        );
+        state.1
+    }
+}
+
+/// The callback `child_by_class` hands `EnumChildWindows`: the first
+/// descendant whose class matches.
+unsafe extern "system" fn cb_class(c: HWND, l: LPARAM) -> windows::core::BOOL {
+    // SAFETY: `l` is the `&mut (&str, Option<HWND>)` the caller pinned,
+    // alive for the whole enumeration.
+    let (want, found) = unsafe { &mut *(l.0 as *mut (&str, Option<HWND>)) };
+    if class_name(c) == *want {
+        *found = Some(c);
+        return false.into();
+    }
+    true.into()
+}
+
+/// The callback `child_texts` hands `EnumChildWindows`: collect the text
+/// of each descendant whose control id matches.
+unsafe extern "system" fn cb_child(c: HWND, l: LPARAM) -> windows::core::BOOL {
+    // SAFETY: `l` is the `&mut (i32, Vec<String>)` the caller pinned, alive
+    // for the whole enumeration.
+    let (want, found) = unsafe { &mut *(l.0 as *mut (i32, Vec<String>)) };
+    // SAFETY: `c` is a live child HWND the enumeration handed us.
+    if unsafe { GetDlgCtrlID(c) } == *want {
+        found.push(text(c));
+    }
+    true.into()
 }
 
 /// The first child of `h` with control id `id`, as a handle.

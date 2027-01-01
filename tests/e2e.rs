@@ -311,6 +311,96 @@ fn import_session_on_a_capable_rho_opens_the_native_file_dialog() {
 
 #[test]
 #[ignore = "launches the window; the gate runs it with --ignored"]
+fn export_session_opens_the_save_dialog_with_the_sessions_name_and_cancel_writes_nothing() {
+    support::run(
+        "export: File > Export session opens the common Save dialog with rho-<id>.jsonl suggested; a cancel writes nothing",
+        || {
+            use rho_win32::app::Command;
+
+            let fake = support::fake_rho()?;
+            let fake = fake.to_string_lossy().into_owned();
+            let app = App::launch_with(&[], &[("RHO_PATH", &fake), ("RHO_FAKE_IMPORT", "1")])?;
+            app.wait_title("Connected")?;
+            let pid = win::pid_of(app.hwnd);
+
+            app.command(id_of(Command::ExportSession));
+            // A positive: wait until SOMETHING is up. Then say what.
+            support::wait_for(
+                "any dialog (Save As, or a box saying why not)",
+                support::secs(5),
+                || (!win::dialogs(pid).is_empty()).then_some(()),
+            )?;
+            let up = win::dialogs(pid);
+            assert_eq!(up.len(), 1, "exactly one dialog: {up:?}");
+            let dlg = up[0];
+            assert_eq!(
+                win::text(dlg),
+                "Save As",
+                "the common Save dialog's title: {:?} / text: {}",
+                win::text(dlg),
+                win::dialog_text(dlg)
+            );
+            // The file-name box: on this Windows build the ComboBox has no
+            // control id and its Edit is 1001, so read it by class - the
+            // ComboBox holding text is the name.
+            let name = win::child_by_class(dlg, "ComboBox")
+                .map(win::text)
+                .unwrap_or_default();
+            assert!(
+                name.contains("rho-feedface.jsonl"),
+                "the Save dialog suggests rho-<sessionId>.jsonl: {name:?}"
+            );
+            win::close(dlg);
+            support::wait_for("the dialog to close", support::secs(5), || {
+                win::gone(dlg).then_some(())
+            })?;
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            assert!(
+                !app.visible_text().contains("Exported the session"),
+                "a cancel must not report an export: {}",
+                app.visible_text()
+            );
+            assert!(
+                win::dialogs(pid).is_empty(),
+                "no box after a cancel: {:?}",
+                win::dialogs(pid)
+            );
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn export_session_is_refused_by_an_old_rho_with_a_box_that_says_why() {
+    support::run(
+        "export: File > Export session on a rho without sessionExport is a box that says why, not the Save dialog",
+        || {
+            use rho_win32::app::Command;
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            let pid = win::pid_of(app.hwnd);
+
+            app.command(id_of(Command::ExportSession));
+            let box_ =
+                support::wait_for("a box saying the rho is too old", support::secs(5), || {
+                    win::dialogs(pid)
+                        .into_iter()
+                        .find(|h| win::text(*h) == "Export session")
+                })?;
+            assert!(
+                win::dialog_text(box_).contains("newer rho"),
+                "the box names the reason: {}",
+                win::dialog_text(box_)
+            );
+            win::close(box_);
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
 fn escape_aborts_a_running_turn() {
     support::run(
         "abort: while a turn is running, Escape sends abort and returns the composer to idle",

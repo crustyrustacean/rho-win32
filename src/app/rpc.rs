@@ -69,6 +69,10 @@ pub enum RequestKind {
     ImportSession {
         jsonl: String,
     },
+    /// Export the active session as its native JSONL. No params: the
+    /// active session is the one, and rho returns the whole file. Advertised
+    /// by `getState.features.sessionExport`.
+    ExportSession,
     ListTools,
     Compact,
     Clear,
@@ -111,6 +115,7 @@ impl RequestKind {
             Self::SetModel { model } => ("setModel", json!({ "model": model })),
             Self::ResumeSession { path } => ("resumeSession", json!({ "path": path })),
             Self::ImportSession { jsonl } => ("importSession", json!({ "jsonl": jsonl })),
+            Self::ExportSession => ("exportSession", json!({})),
             Self::ListTools => ("listTools", json!({})),
             Self::Compact => ("compact", json!({})),
             Self::Clear => ("clear", json!({})),

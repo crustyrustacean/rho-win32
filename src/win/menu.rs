@@ -208,20 +208,20 @@ mod tests {
             let menu = Menu::build().unwrap();
             assert_eq!(GetMenuItemCount(Some(menu.bar.0)), 4);
             let file = GetSubMenu(menu.bar.0, 0);
-            // New session, Open session..., Import session..., separator, Exit.
-            assert_eq!(GetMenuItemCount(Some(file)), 5);
+            // New, Open..., Import..., Export..., separator, Exit.
+            assert_eq!(GetMenuItemCount(Some(file)), 6);
             let mut info = MENUITEMINFOW {
                 cbSize: size_of::<MENUITEMINFOW>() as u32,
                 fMask: MIIM_FTYPE | MIIM_ID,
                 ..Default::default()
             };
-            GetMenuItemInfoW(file, 3, true, &mut info).unwrap();
+            GetMenuItemInfoW(file, 4, true, &mut info).unwrap();
             assert!(info.fType.contains(MFT_SEPARATOR));
             // Exit sits after the separator. Its id is its position in the
             // flattened MENUS plus one (`app::command`), so it follows the
-            // items above it - Import session... took the old 3.
-            GetMenuItemInfoW(file, 4, true, &mut info).unwrap();
-            assert_eq!(info.wID, 4);
+            // items above it - Import and Export took the old 3 and 4.
+            GetMenuItemInfoW(file, 5, true, &mut info).unwrap();
+            assert_eq!(info.wID, 5);
             assert_eq!(app::command(info.wID as u16), Some(app::Command::Exit));
         }
     }

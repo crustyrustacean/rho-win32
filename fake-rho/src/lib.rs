@@ -73,8 +73,9 @@ pub struct Replier {
     imported: Vec<String>,
 }
 
-/// Whether this fake advertises `sessionTransfer`: the harness sets
-/// `RHO_FAKE_IMPORT=1` to stand in for a rho new enough to import.
+/// Whether this fake advertises `sessionTransfer` and `sessionExport`: the
+/// harness sets `RHO_FAKE_IMPORT=1` to stand in for a rho new enough to
+/// import and export sessions. (The name predates export; it covers both.)
 pub fn import_capable() -> bool {
     std::env::var_os("RHO_FAKE_IMPORT").is_some_and(|v| !v.is_empty())
 }
@@ -167,8 +168,9 @@ fn reply_for(state: &Replier, id: u64, method: &str, _line: &str) -> Vec<String>
             let mut state = json!({"model":"mock-model","provider":"mock","cwd":"C:/fake","contextWindow":200_000,"estimatedUsed":8_000,"utilizationPercent":4});
             // An import-capable rho, when the harness asks for one.
             if import_capable() {
-                state["features"] = json!({"sessionTransfer": true});
+                state["features"] = json!({"sessionTransfer": true, "sessionExport": true});
                 state["limits"] = json!({"maxImportBytes": 16 * 1024 * 1024});
+                state["sessionId"] = json!("feedface");
             }
             state
         }
@@ -204,6 +206,21 @@ fn reply_for(state: &Replier, id: u64, method: &str, _line: &str) -> Vec<String>
                 "type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}
         ]}),
         "getHistory" => json!({"cursorId":null,"entries":[]}),
+        // Export: a well-formed one-record archive, so the window's write
+        // path has something real to put on disk.
+        // Export: a two-line archive - a header and one entry - so the
+        // window's write path has something real to put on disk. Built from
+        // values joined by a newline, not a string literal: the quotes
+        // would need escaping inside json!.
+        "exportSession" => json!({
+            "entryCount": 1,
+            "jsonl": ([
+                json!({"type":"header","version":3,"id":"feedface","cwd":"C:/fake"}).to_string(),
+                String::from_utf8(vec![10_u8]).unwrap_or_default(),
+                json!({"type":"entry","id":"e1"}).to_string(),
+                String::from_utf8(vec![10_u8]).unwrap_or_default(),
+            ] as [String; 4]).concat(),
+        }),
         _ => json!({}),
     };
     let mut out = vec![json!({"jsonrpc":"2.0","id":id,"result":result}).to_string()];
