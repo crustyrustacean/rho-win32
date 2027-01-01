@@ -1716,6 +1716,14 @@ fn handle_cut(s: &mut AppState) -> Effects {
 /// Copy the active input's draft (if non-empty), or else the latest
 /// response/message/tool output from the transcript.
 fn handle_copy(s: &mut AppState) -> Effects {
+    // A selection is the user's deliberate target; it wins over the
+    // draft, and copying it does not clear it - Ctrl+C twice copies
+    // twice. A plain click or Escape ends it.
+    if let Some(sel) = &s.selection
+        && !sel.text.is_empty()
+    {
+        return Effects::one(Effect::CopyToClipboard(sel.text.clone()));
+    }
     if let Some(i) = s.redirect_focus
         && let Some(text) = s.redirect_texts.get(&i)
         && !text.is_empty()
@@ -1869,6 +1877,8 @@ impl AppState {
         }
         let was = self.composer.focused;
         self.composer.focused = in_composer;
+        // A plain click on the body is also how a selection ends.
+        self.selection = None;
         if in_composer {
             self.caret_visible = true;
         }

@@ -3,7 +3,7 @@
 
 use super::block::ChatBlock;
 use super::layout::Row;
-use super::{AppState, layout, selection};
+use super::{AppState, Command, Effect, handle_command, layout, selection};
 
 /// A transcript with two one-row messages, so positions are easy to
 /// name and nothing hides in a wrap.
@@ -171,4 +171,72 @@ fn two_rows_in_one_block_are_joined_by_one_newline() {
         },
     );
     assert_eq!(sel.text, "Title\nbody");
+}
+
+/// Copy, with a selection: the selection wins over the draft and over
+/// the latest-message fallback, and copying does not clear it - Ctrl+C
+/// twice copies twice.
+#[test]
+fn copy_puts_the_selection_on_the_clipboard_and_keeps_it() {
+    let mut s = two_messages();
+    s.composer.focused = true;
+    s.composer.text = "a draft".into();
+    s.selection = Some(select(
+        &s,
+        selection::Pos {
+            block: 2,
+            row: text_row(&s, 2),
+            utf16: 6,
+        },
+        selection::Pos {
+            block: 2,
+            row: text_row(&s, 2),
+            utf16: 10,
+        },
+    ));
+    let effects = handle_command(&mut s, Command::Copy);
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::CopyToClipboard(t) if t == "beta")),
+        "the selection, not the draft: {effects:?}"
+    );
+    assert_eq!(s.composer.text, "a draft", "the draft is untouched");
+    assert!(s.selection.is_some(), "copying keeps the selection");
+}
+
+/// Copy with no selection is what it was: the draft, then the fallback.
+#[test]
+fn copy_without_a_selection_still_takes_the_draft() {
+    let mut s = two_messages();
+    s.composer.focused = true;
+    s.composer.text = "a draft".into();
+    let effects = handle_command(&mut s, Command::Copy);
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::CopyToClipboard(t) if t == "a draft")),
+        "{effects:?}"
+    );
+}
+
+/// A click on the transcript clears a selection.
+#[test]
+fn a_plain_click_clears_the_selection() {
+    let mut s = two_messages();
+    s.selection = Some(select(
+        &s,
+        selection::Pos {
+            block: 2,
+            row: text_row(&s, 2),
+            utf16: 6,
+        },
+        selection::Pos {
+            block: 2,
+            row: text_row(&s, 2),
+            utf16: 10,
+        },
+    ));
+    s.handle_body_click(false);
+    assert!(s.selection.is_none());
 }
