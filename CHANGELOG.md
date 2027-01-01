@@ -5,11 +5,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-Session import: a conversation from another project becomes a new, independent
-copy in this one, and the window's own words say what happened to it.
+Session import and export: a conversation from another project becomes a new,
+independent copy in this one, and a conversation can be taken out of it as
+its native archive - and the window's own words say what happened to it.
 
 ### Added
-
 - **File > Import session...** opens the common file dialog for a rho
   session archive (`.jsonl`), asks the operator to confirm the trusted
   copy - the original is untouched; the copy keeps the conversation, every
@@ -21,6 +21,17 @@ copy in this one, and the window's own words say what happened to it.
   `limits.maxImportBytes` is refused before any confirmation. While a turn
   is running the command is refused. A refusal from rho (a corrupt archive,
   a record number) is a box, not only a transcript line.
+- **File > Export session...** opens the common Save dialog with
+  `rho-<session id>.jsonl` suggested and, once a path is chosen, asks rho
+  for `exportSession` and writes the whole native archive there - every
+  branch, every record verbatim, inline image data included. The floor never
+  overwrites an existing file (the dialog's prompt is a courtesy; the
+  refusal is the rule), and the success line in the transcript names the
+  file and its entry count. Refused with its own words while a turn is
+  running, on a rho that does not advertise `features.sessionExport`, and
+  when rho itself refuses (an ephemeral session, a torn file, past the
+  limit); a cancel at the dialog sends nothing. The backend half is in
+  rho-coding-agent from `f4cb446`.
 - `Notice::warning` - the first warnings in the app: the import refusals
   and the trusted-copy question.
 - `win/import.rs`: a bounded file read (never a truncated Ok) and the
