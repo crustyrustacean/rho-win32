@@ -908,7 +908,23 @@ fn execute_one(hwnd: HWND, effect: Effect) {
             }
         }
         Effect::CopyToClipboard(text) => {
-            let _ = clipboard::write_text(hwnd, &text);
+            if !clipboard::write_text(hwnd, &text) {
+                // Said, not swallowed: the paste will not be what the
+                // user expects, and silence is how that was learned.
+                for e in app::handle_clipboard_unavailable(app::CopyOrCut::Copy) {
+                    execute_one(hwnd, e);
+                }
+            }
+        }
+        Effect::CutToClipboard(text) => {
+            if clipboard::write_text(hwnd, &text) {
+                // The write landed; NOW the draft goes.
+                decide(hwnd, app::cut_confirmed);
+            } else {
+                for e in app::handle_clipboard_unavailable(app::CopyOrCut::Cut) {
+                    execute_one(hwnd, e);
+                }
+            }
         }
         Effect::PasteFromClipboard => {
             if let Some(text) = clipboard::read_text(hwnd) {

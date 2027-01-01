@@ -4,8 +4,8 @@
 use super::block::ChatBlock;
 use super::layout::Row;
 use super::{
-    AppState, Command, Effect, Key, KeyEvent, Modifiers, handle_command, handle_key, layout,
-    selection,
+    AppState, Command, CopyOrCut, Effect, Incident, Key, KeyEvent, Modifiers, cut_confirmed,
+    describe, handle_clipboard_unavailable, handle_command, handle_key, layout, selection,
 };
 
 /// A transcript with two one-row messages, so positions are easy to
@@ -440,5 +440,80 @@ fn escape_while_busy_still_aborts_rather_than_clearing() {
     assert!(
         s.selection.is_some(),
         "Abort took Escape; the selection stays"
+    );
+}
+
+/// A clipboard write the floor could not make is REPORTED, never
+/// silent: the handoff's rule - "never report success merely because
+/// a command was invoked", and the converse, never say nothing when
+/// it failed. The notice says what to do.
+#[test]
+fn a_failed_clipboard_write_is_reported_in_words() {
+    let effects = handle_clipboard_unavailable(CopyOrCut::Cut);
+    let Some(Effect::Report(notice)) = effects.iter().next() else {
+        panic!("a report, not silence: {effects:?}");
+    };
+    assert!(
+        notice.message.contains("clipboard"),
+        "it names the clipboard: {}",
+        notice.message
+    );
+    assert!(
+        notice.message.contains("not cleared"),
+        "and that the draft survived: {}",
+        notice.message
+    );
+}
+
+/// The words differ by what was being tried: a cut's draft must not be
+/// described as if it had gone.
+#[test]
+fn a_failed_cut_says_the_draft_is_still_there() {
+    let n = describe(&Incident::ClipboardUnavailable {
+        was: CopyOrCut::Cut,
+    });
+    assert_eq!(n.title, "Cut", "the title names the command that failed");
+    assert!(n.message.contains("not cleared"), "{}", n.message);
+}
+
+/// A cut does NOT clear the draft until the floor says the write
+/// landed. The effect carries the text; the clearing is a second step
+/// the floor triggers. A dropped write therefore loses nothing.
+#[test]
+fn a_cut_clears_the_draft_only_after_the_floor_confirms_the_write() {
+    let mut s = two_messages();
+    s.composer.refocus();
+    s.composer.text = "to be cut".into();
+    let effects = handle_command(&mut s, Command::Cut);
+    assert!(
+        matches!(effects.iter().next(), Some(Effect::CutToClipboard(t)) if t == "to be cut"),
+        "a cut effect, carrying the text: {effects:?}"
+    );
+    assert_eq!(
+        s.composer.text, "to be cut",
+        "the draft is INTACT until the floor confirms"
+    );
+    // The floor confirms: now it clears.
+    let after = cut_confirmed(&mut s);
+    assert_eq!(s.composer.text, "", "and cleared once it does");
+    assert!(
+        after.iter().any(|e| matches!(e, Effect::Repaint)),
+        "{after:?}"
+    );
+}
+
+/// The floor says the cut's write failed: the draft stays, and the
+/// failure is reported in words.
+#[test]
+fn a_cut_whose_write_failed_leaves_the_draft_and_says_so() {
+    let mut s = two_messages();
+    s.composer.refocus();
+    s.composer.text = "to be cut".into();
+    handle_command(&mut s, Command::Cut);
+    let effects = handle_clipboard_unavailable(CopyOrCut::Cut);
+    assert_eq!(s.composer.text, "to be cut", "nothing was lost");
+    assert!(
+        effects.iter().any(|e| matches!(e, Effect::Report(_))),
+        "{effects:?}"
     );
 }

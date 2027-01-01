@@ -824,6 +824,133 @@ fn the_highlight_follows_the_mouse_before_the_release() {
     });
 }
 
+/// A cut whose write CANNOT land - the harness holds the clipboard,
+/// as another program would - loses nothing: the draft is still in the
+/// box, and the app SAYS so in a notice. The user's report ("the same
+/// clipboard content kept getting repeated") was a dropped write
+/// met with silence; this is the opposite.
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn a_cut_that_cannot_write_leaves_the_draft_and_says_so() {
+    support::run(
+        "cut: a write the clipboard refuses loses nothing, and says so",
+        || {
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            app.type_text("keep me");
+            app.sync();
+            // Hold the clipboard across the whole attempt: the app's
+            // retries (100 ms) expire while we still own it.
+            let _hold = win::hold_clipboard()
+                .ok_or_else(|| support::Failure("harness could not hold the clipboard".into()))?;
+            app.command(id_of(Command::Cut));
+            // The notice is a modal MessageBox: the app is INSIDE it
+            // now, which is how we know the write was refused.
+            let dialog =
+                support::wait_for("the clipboard notice to appear", support::secs(5), || {
+                    win::dialogs(win::pid_of(app.hwnd)).into_iter().next()
+                })?;
+            let text = win::dialog_text(dialog);
+            assert!(text.contains("clipboard"), "{text:?}");
+            assert!(text.contains("not cleared"), "{text:?}");
+            // Let go BEFORE closing the box, so nothing else is blocked.
+            drop(_hold);
+            // Press whatever button says OK - by label, not by id: this
+            // box's OK carried id 2, and IDOK (1) would have waited for a
+            // close that never came ([PAIN] #61).
+            let ok = win::buttons(dialog)
+                .into_iter()
+                .find(|(_, label)| label == "OK")
+                .map(|(id, _)| id)
+                .ok_or_else(|| support::Failure("the notice has an OK button".into()))?;
+            win::press(dialog, ok)?;
+            app.sync();
+            let shown = app.visible_text();
+            assert!(
+                shown.contains("keep me"),
+                "the draft survived the refused cut: {shown:?}"
+            );
+            Ok(())
+        },
+    );
+}
+
+/// The happy cut, on the real window: the draft leaves the box and
+/// lands on the clipboard.
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn a_cut_puts_the_draft_on_the_clipboard_and_clears_it() {
+    support::run(
+        "cut: the draft lands on the clipboard and leaves the box",
+        || {
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            app.empty_clipboard();
+            app.type_text("take me");
+            app.sync();
+            app.command(id_of(Command::Cut));
+            app.sync();
+            let cut = app
+                .clipboard_text()
+                .unwrap_or_else(|| panic!("nothing on the clipboard after Cut"));
+            assert_eq!(cut, "take me");
+            support::wait_for("the box to empty", support::secs(5), || {
+                (!app.visible_text().contains("take me")).then_some(())
+            })?;
+            Ok(())
+        },
+    );
+}
+
+/// Three selections in a row, three copies: each paste must be ITS
+/// sweep. A user reports the first copy repeating - the write being
+/// dropped, or the selection never being replaced.
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn three_selections_in_a_row_copy_three_different_things() {
+    support::run("selection: three sweeps, three different copies", || {
+        let app = App::launch_fake(&[])?;
+        app.wait_title("Connected")?;
+        app.type_text("abcdefghijklmnopqrstuvwxyz");
+        app.key(0x0D);
+        app.wait_text("The function is empty.")?;
+        app.sync();
+        let (x, y, w, h) = support::wait_for(
+            "the user message's text row (block 1; the info line is 0)",
+            support::secs(5),
+            || app.text_row_rect(1),
+        )?;
+        let y0 = y + h / 2;
+        let copy_of = |x0: i32, x1: i32| -> support::Result<String> {
+            app.drag(x0, y0, x1, y0);
+            app.sync();
+            app.empty_clipboard();
+            app.command(id_of(Command::Copy));
+            app.sync();
+            app.clipboard_text()
+                .ok_or_else(|| support::Failure("nothing on the clipboard".into()))
+        };
+        // Thirds of a 26-letter row: sweeps that cannot overlap.
+        let (a, b, c, d) = (x + w / 6, x + w / 3, x + w / 2, x + 2 * w / 3);
+        let first = copy_of(a, b)?;
+        let second = copy_of(c, d)?;
+        assert!(
+            !first.is_empty() && !second.is_empty(),
+            "{first:?} {second:?}"
+        );
+        assert_ne!(
+            first, second,
+            "the second sweep is a different run: {first:?} twice"
+        );
+        // And back to the first sweep: the copy is the FIRST again,
+        // not a stale third.
+        let third = copy_of(a, b)?;
+        assert_eq!(third, first, "the same sweep copies the same text");
+        assert_ne!(third, second);
+        Ok(())
+    });
+}
+
 /// The handoff's second slice: a left-drag across a message's text
 /// selects it, Ctrl+C puts the swept text on the clipboard - read back
 /// from the clipboard itself - and the draft is left alone.

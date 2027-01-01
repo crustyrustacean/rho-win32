@@ -517,14 +517,16 @@ fn cut_and_copy_and_paste_operate_on_the_composer() {
     );
     assert_eq!(app.composer.text, "hello world");
 
+    // A cut carries the text and clears NOTHING yet: the floor confirms
+    // the write, and THEN the draft goes (`cut_confirmed`).
     let eff = handle_command(&mut app, Command::Cut);
     assert_eq!(
         eff.as_slice(),
-        &[
-            Effect::CopyToClipboard("hello world".into()),
-            Effect::Repaint
-        ]
+        &[Effect::CutToClipboard("hello world".into())]
     );
+    assert_eq!(app.composer.text, "hello world", "intact until confirmed");
+    let eff = cut_confirmed(&mut app);
+    assert_eq!(eff.as_slice(), &[Effect::Repaint]);
     assert_eq!(app.composer.text, "");
     assert_eq!(app.composer.caret, 0);
 
@@ -563,10 +565,13 @@ fn paste_and_cut_route_to_redirect_box_when_focused() {
     let eff = handle_command(&mut app, Command::Cut);
     assert_eq!(
         eff.as_slice(),
-        &[
-            Effect::CopyToClipboard("do it differently\nplease".into()),
-            Effect::Repaint,
-        ]
+        &[Effect::CutToClipboard("do it differently\nplease".into())]
     );
+    assert_eq!(
+        app.redirect_texts.get(&0).map(String::as_str),
+        Some("do it differently\nplease"),
+        "intact until confirmed"
+    );
+    cut_confirmed(&mut app);
     assert_eq!(app.redirect_texts.get(&0).map(String::as_str), Some(""));
 }

@@ -194,6 +194,57 @@ pub fn empty_clipboard(h: HWND) {
 /// What the clipboard holds, as UTF-16 text with line endings left as
 /// Windows stores them (CRLF) - so a scenario can assert on exactly what
 /// another program would paste. `None` when it holds no text.
+/// The clipboard, held OPEN by the harness until dropped - so the
+/// app's own write fails, as it would when another program has it.
+/// Contention on demand, for the failure scenarios.
+pub struct ClipboardHold(#[allow(dead_code)] pub ());
+
+/// Open and hold the clipboard, with NO owner, until the guard drops.
+/// Not against the app's own window: `OpenClipboard(hwnd)` makes that
+/// window the clipboard's OWNER, and the owner may reopen it - the
+/// hold was transparent to the app and the cut sailed through. With no
+/// owner, the app's `OpenClipboard(Some(its_hwnd))` fails for as long
+/// as this thread holds it, which is the contention being staged.
+pub fn hold_clipboard() -> Option<ClipboardHold> {
+    use windows::Win32::System::DataExchange::OpenClipboard;
+    for attempt in 0..10 {
+        // SAFETY: plain Win32 call; no window is named.
+        if unsafe { OpenClipboard(None) }.is_ok() {
+            return Some(ClipboardHold(()));
+        }
+        if attempt < 9 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    None
+}
+
+impl Drop for ClipboardHold {
+    fn drop(&mut self) {
+        // SAFETY: plain Win32 call; closes whatever this thread opened.
+        unsafe {
+            let _ = windows::Win32::System::DataExchange::CloseClipboard();
+        }
+    }
+}
+
+/// `OpenClipboard`, up to ten tries over ~100 ms - the app's own
+/// rule (`clipboard::ClipboardGuard::open`), so the two sides agree on
+/// how long the other may hold it.
+fn open_with_retry(h: HWND) -> Option<()> {
+    use windows::Win32::System::DataExchange::OpenClipboard;
+    for attempt in 0..10 {
+        // SAFETY: plain Win32 call against a live window.
+        if unsafe { OpenClipboard(Some(h)) }.is_ok() {
+            return Some(());
+        }
+        if attempt < 9 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    None
+}
+
 pub fn clipboard_text(h: HWND) -> Option<String> {
     use windows::Win32::Foundation::HGLOBAL;
     use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
@@ -203,7 +254,11 @@ pub fn clipboard_text(h: HWND) -> Option<String> {
     // every path; the handle returned by GetClipboardData is borrowed and
     // not freed, and the slice is bounded by the allocation's own size.
     unsafe {
-        OpenClipboard(Some(h)).ok()?;
+        // Open, retrying: the app's write and the harness's empty may
+        // still hold the clipboard for a few milliseconds, and a single
+        // OpenClipboard fails at once rather than waiting - which read
+        // as "nothing on the clipboard" after a copy that succeeded.
+        open_with_retry(h)?;
         let out = (|| {
             let handle = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
             let hmem = HGLOBAL(handle.0);
@@ -328,7 +383,7 @@ pub fn windows_of(pid: u32) -> Vec<HWND> {
             let (pid, found) = unsafe { &mut *(l.0 as *mut (u32, Vec<HWND>)) };
             // SAFETY: `h` is a live top-level HWND during the enumeration.
             let visible = unsafe { IsWindowVisible(h) }.as_bool();
-            if pid_of(h) == *pid && visible && !text(h).is_empty() {
+            if pid_of(h) == *pid && visible {
                 found.push(h);
             }
             true.into()
@@ -947,10 +1002,36 @@ pub fn menu_rows(h: HWND) -> super::app::Result<Vec<MenuTop>> {
 
 /// Every modal `#32770` owned by our process.
 pub fn dialogs(pid: u32) -> Vec<HWND> {
-    windows_of(pid)
+    // Over every top-level window of the pid - not `windows_of`, which
+    // drops untitled windows: a MessageBox's title is the Notice's, and
+    // "Cut" was a window `windows_of` would not hand back while the
+    // main window's own title was a harness answer.
+    all_top_level(pid)
         .into_iter()
         .filter(|h| class_name(*h) == "#32770")
         .collect()
+}
+
+/// Every visible top-level window of `pid`, titled or not.
+fn all_top_level(pid: u32) -> Vec<HWND> {
+    // SAFETY: `EnumWindows` calls `cb` with live HWNDs; `l` carries a
+    // `&mut Vec` that outlives the call.
+    unsafe {
+        let mut found = Vec::<HWND>::new();
+        let mut state: (u32, &mut Vec<HWND>) = (pid, &mut found);
+        let _ = EnumWindows(Some(cb_all), LPARAM(&mut state as *mut _ as isize));
+        return found;
+    }
+
+    unsafe extern "system" fn cb_all(h: HWND, l: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `l` is the `&mut (u32, &mut Vec)` pinned by the caller.
+        let (pid, found) = unsafe { &mut *(l.0 as *mut (u32, &mut Vec<HWND>)) };
+        // SAFETY: `h` is a live top-level HWND during the enumeration.
+        if pid_of(h) == *pid && unsafe { IsWindowVisible(h) }.as_bool() {
+            found.push(h);
+        }
+        true.into()
+    }
 }
 
 /// The message a MessageBox shows its user: its static, id 0xFFFF.

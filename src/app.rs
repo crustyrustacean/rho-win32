@@ -296,11 +296,35 @@ pub enum Incident {
         /// What the OS said, in plain words.
         reason: String,
     },
+    /// The clipboard was busy - another process held it longer than
+    /// the app waits. A copy put nothing there; a cut cleared nothing.
+    ClipboardUnavailable {
+        /// What was being tried, so the words can say what did NOT
+        /// happen to the draft.
+        was: CopyOrCut,
+    },
+}
+
+/// Which clipboard-writing command was being tried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyOrCut {
+    Copy,
+    Cut,
 }
 
 /// Words an incident for the user. Pure: same incident, same message.
 pub fn describe(incident: &Incident) -> Notice {
     match incident {
+        Incident::ClipboardUnavailable { was } => Notice::error(
+            match was {
+                CopyOrCut::Copy => "Copy",
+                CopyOrCut::Cut => "Cut",
+            },
+            match was {
+                CopyOrCut::Copy => "The clipboard is in use by another program. Nothing was copied - try again in a moment.".into(),
+                CopyOrCut::Cut => "The clipboard is in use by another program. Nothing was cut, and the draft is not cleared - try again in a moment.".into(),
+            },
+        ),
         Incident::SpawnFailed { program, reason } => Notice::error(
             "Start rho",
             format!(
@@ -546,6 +570,11 @@ pub enum Effect {
     Send(rpc::Request),
     /// Place UTF-8 text on the system clipboard.
     CopyToClipboard(String),
+    /// Write the text to the clipboard AND, once the floor confirms the
+    /// write, clear the active input's draft (`cut_confirmed`). A cut
+    /// that is not confirmed clears nothing - the handoff's rule that a
+    /// failed write must never lose text.
+    CutToClipboard(String),
     /// Read UTF-8 text from the system clipboard and feed it back through
     /// [`handle_paste`].
     PasteFromClipboard,
@@ -1714,17 +1743,44 @@ fn handle_cut(s: &mut AppState) -> Effects {
         if text.is_empty() {
             return Effects::none();
         }
-        let taken = std::mem::take(text);
+        let taken = text.clone();
         s.caret_visible = true;
-        return Effects::many([Effect::CopyToClipboard(taken), Effect::Repaint]);
+        // The draft is NOT cleared here: `cut_confirmed` clears it once
+        // the floor has written the text.
+        return Effects::many([Effect::CutToClipboard(taken)]);
     }
     if s.composer.focused && !s.composer.text.is_empty() {
-        let taken = std::mem::take(&mut s.composer.text);
-        s.composer.caret = 0;
+        let taken = s.composer.text.clone();
         s.caret_visible = true;
-        return Effects::many([Effect::CopyToClipboard(taken), Effect::Repaint]);
+        return Effects::many([Effect::CutToClipboard(taken)]);
     }
     Effects::none()
+}
+
+/// The floor wrote a cut's text: now - and only now - the active
+/// input's draft is cleared. The redirect box if it has the keyboard,
+/// else the composer.
+pub fn cut_confirmed(s: &mut AppState) -> Effects {
+    if let Some(i) = s.redirect_focus {
+        if let Some(text) = s.redirect_texts.get_mut(&i) {
+            *text = String::new();
+        }
+    } else if s.composer.focused {
+        s.composer.text = String::new();
+        s.composer.caret = 0;
+    }
+    s.caret_visible = true;
+    Effects::one(Effect::Repaint)
+}
+
+/// The floor could not write a copy or a cut: nothing was copied and
+/// nothing was cleared. Said in words, so the user knows the paste
+/// will not be what they expect. Pure - the state is untouched, which
+/// is the point: a failed write changes nothing.
+pub fn handle_clipboard_unavailable(was: CopyOrCut) -> Effects {
+    Effects::one(Effect::Report(describe(&Incident::ClipboardUnavailable {
+        was,
+    })))
 }
 
 /// Copy the active input's draft (if non-empty), or else the latest
