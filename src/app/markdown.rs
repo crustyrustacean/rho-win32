@@ -1,7 +1,7 @@
 //! A small, pure CommonMark-subset parser for assistant responses.
 //!
 //! Turns raw response text into structured [`MdBlock`]s (paragraphs,
-//! headings, fenced code blocks, lists, blockquotes, horizontal rules)
+//! headings, fenced code blocks, lists, tables, blockquotes, horizontal rules)
 //! with inline [`Span`]s (bold, italic, bold+italic, inline code,
 //! strikethrough, links). Everything uses UTF-16 code-unit ranges so
 //! DirectWrite can style a single `IDWriteTextLayout` per block without
@@ -46,14 +46,35 @@ impl RichText {
     }
 }
 
+/// Horizontal alignment of a table column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
 /// Block-level Markdown element emitted by [`parse`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MdBlock {
-    Heading { level: u8, text: RichText },
+    Heading {
+        level: u8,
+        text: RichText,
+    },
     Paragraph(RichText),
-    CodeBlock { lang: Option<String>, code: String },
-    ListItem { marker: String, text: RichText },
+    CodeBlock {
+        lang: Option<String>,
+        code: String,
+    },
+    ListItem {
+        marker: String,
+        text: RichText,
+    },
     BlockQuote(RichText),
+    Table {
+        align: Vec<Align>,
+        rows: Vec<Vec<RichText>>,
+    },
     Rule,
 }
 
@@ -134,13 +155,7 @@ pub fn parse(input: &str) -> Vec<MdBlock> {
             // Continuation lines indented by at least 2 spaces join the item.
             while i < lines.len() {
                 let next = lines[i];
-                if next.trim().is_empty()
-                    || parse_fence_open(next).is_some()
-                    || parse_heading(next).is_some()
-                    || parse_list_item(next).is_some()
-                    || strip_quote(next).is_some()
-                    || is_rule(next.trim())
-                {
+                if starts_block(next) || table_header(&lines[i..]).is_some() {
                     break;
                 }
                 if next.starts_with("  ") || next.starts_with(char::from(9)) {
@@ -157,19 +172,44 @@ pub fn parse(input: &str) -> Vec<MdBlock> {
             continue;
         }
 
+        if let Some((header, align)) = table_header(&lines[i..]) {
+            let mut rows = vec![header.into_iter().map(table_cell).collect()];
+            i += 2;
+            // A wide header followed by many short rows must not create
+            // quadratic numbers of empty RichTexts. Resume parsing as prose
+            // at the first row that would exhaust the padding budget.
+            let mut padding_left = 4096;
+            while let Some(&next) = lines.get(i) {
+                if starts_block(next) {
+                    break;
+                }
+                let Some(cells) = table_cells(next) else {
+                    break;
+                };
+                let missing = align.len().saturating_sub(cells.len());
+                if missing > padding_left {
+                    break;
+                }
+                padding_left -= missing;
+                let mut row: Vec<_> = cells
+                    .into_iter()
+                    .take(align.len())
+                    .map(table_cell)
+                    .collect();
+                row.resize_with(align.len(), || RichText::plain(""));
+                rows.push(row);
+                i += 1;
+            }
+            blocks.push(MdBlock::Table { align, rows });
+            continue;
+        }
+
         // Paragraph: collect contiguous non-special lines.
         let mut para = vec![line.trim_end().to_owned()];
         i += 1;
         while i < lines.len() {
             let next = lines[i];
-            let nt = next.trim();
-            if nt.is_empty()
-                || parse_fence_open(next).is_some()
-                || parse_heading(next).is_some()
-                || parse_list_item(next).is_some()
-                || strip_quote(next).is_some()
-                || is_rule(nt)
-            {
+            if starts_block(next) || table_header(&lines[i..]).is_some() {
                 break;
             }
             para.push(next.trim_end().to_owned());
@@ -182,6 +222,88 @@ pub fn parse(input: &str) -> Vec<MdBlock> {
     }
 
     blocks
+}
+
+fn starts_block(line: &str) -> bool {
+    line.trim().is_empty()
+        || parse_fence_open(line).is_some()
+        || parse_heading(line).is_some()
+        || parse_list_item(line).is_some()
+        || strip_quote(line).is_some()
+        || is_rule(line.trim())
+}
+
+fn table_header<'a>(lines: &[&'a str]) -> Option<(Vec<&'a str>, Vec<Align>)> {
+    let [header, divider, ..] = lines else {
+        return None;
+    };
+    if !divider.contains('-') {
+        return None;
+    }
+    let mut align = Vec::new();
+    for cell in table_cells(divider)? {
+        let dashes = cell.strip_prefix(':').unwrap_or(cell);
+        let dashes = dashes.strip_suffix(':').unwrap_or(dashes);
+        if dashes.is_empty() || !dashes.bytes().all(|b| b == b'-') {
+            return None;
+        }
+        align.push(match (cell.starts_with(':'), cell.ends_with(':')) {
+            (true, true) => Align::Center,
+            (false, true) => Align::Right,
+            _ => Align::Left,
+        });
+    }
+    let cells = table_cells(header)?;
+    (cells.len() == align.len()).then_some((cells, align))
+}
+
+// Only structural pipes count, including the optional outer ones. An
+// unmatched backtick run is literal and cannot hide the next separator.
+fn table_cells(line: &str) -> Option<Vec<&str>> {
+    let line = line.trim();
+    if !line.contains('|') {
+        return None;
+    }
+    let bytes = line.as_bytes();
+    let mut cells = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) => i += 2,
+            b'`' => {
+                let run = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+                i += run;
+                if let Some(close) = find_exact_ticks(&line[i..], run) {
+                    i += close + run;
+                }
+            }
+            b'|' => {
+                if i != 0 {
+                    cells.push(line[start..i].trim());
+                }
+                i += 1;
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    if start == 0 {
+        return None;
+    }
+    if start < line.len() {
+        cells.push(line[start..].trim());
+    }
+    (!cells.is_empty()).then_some(cells)
+}
+
+fn table_cell(cell: &str) -> RichText {
+    // Table escapes apply even inside code spans, before inline styling.
+    if cell.contains(r"\|") {
+        parse_inline(&cell.replace(r"\|", "|"))
+    } else {
+        parse_inline(cell)
+    }
 }
 
 fn parse_fence_open(line: &str) -> Option<(char, usize, Option<String>)> {
@@ -714,5 +836,113 @@ mod tests {
         assert_eq!(rt.spans.len(), 1);
         assert_eq!(rt.spans[0].kind, SpanKind::Code);
         assert_eq!(slice_utf16(&rt.text, rt.spans[0]), "use `tick` here");
+    }
+
+    #[test]
+    fn table_keeps_header_and_inline_cells() {
+        let md = "| Name | Value |\n| :--- | ---: |\n| 🚀 **x** | `42` |\n| y | 7 |";
+        assert_eq!(
+            parse(md),
+            vec![MdBlock::Table {
+                align: vec![Align::Left, Align::Right],
+                rows: vec![
+                    vec![RichText::plain("Name"), RichText::plain("Value")],
+                    vec![parse_inline("🚀 **x**"), parse_inline("`42`")],
+                    vec![RichText::plain("y"), RichText::plain("7")],
+                ],
+            }]
+        );
+    }
+
+    #[test]
+    fn table_splits_only_structural_pipes() {
+        let blocks = parse(
+            r"a\|b | `c|d`
+--- | :---:
+``x`|y`` | z\|
+left\\| `open
+`a\|b` | end",
+        );
+        let [MdBlock::Table { align, rows }] = blocks.as_slice() else {
+            panic!("expected table")
+        };
+        assert_eq!(align, &[Align::Left, Align::Center]);
+        assert_eq!(rows[0], [RichText::plain("a|b"), parse_inline("`c|d`")]);
+        assert_eq!(rows[1], [parse_inline("``x`|y``"), RichText::plain("z|")]);
+        assert_eq!(
+            rows[2],
+            [RichText::plain("left\\"), RichText::plain("`open")]
+        );
+        assert_eq!(rows[3], [parse_inline("`a|b`"), RichText::plain("end")]);
+    }
+
+    #[test]
+    fn table_normalizes_width_and_respects_block_boundaries() {
+        let blocks = parse(
+            "intro\na|b|c\n---|---|---\nx|y\nx||z|extra\nafter\n\n| h |\n| --- |\n# next | heading",
+        );
+        let [
+            MdBlock::Paragraph(before),
+            MdBlock::Table { rows, .. },
+            MdBlock::Paragraph(after),
+            MdBlock::Table { rows: header, .. },
+            MdBlock::Heading { .. },
+        ] = blocks.as_slice()
+        else {
+            panic!("{blocks:?}")
+        };
+        assert_eq!(before.text, "intro");
+        assert_eq!(after.text, "after");
+        assert_eq!(header.len(), 1);
+        assert_eq!(
+            rows[1],
+            [
+                RichText::plain("x"),
+                RichText::plain("y"),
+                RichText::plain("")
+            ]
+        );
+        assert_eq!(
+            rows[2],
+            [
+                RichText::plain("x"),
+                RichText::plain(""),
+                RichText::plain("z")
+            ]
+        );
+    }
+
+    #[test]
+    fn table_requires_matching_delimiters_outside_fences() {
+        for md in [
+            "a|b\n---|---|---",
+            "a|b\n---|::",
+            "a|b\n---|--x",
+            "```\na|b\n---|---\n```",
+            "text\n---",
+        ] {
+            assert!(!parse(md).iter().any(|b| matches!(b, MdBlock::Table { .. })));
+        }
+        assert!(matches!(
+            parse("a|b\n---|---").as_slice(),
+            [MdBlock::Table { .. }]
+        ));
+    }
+
+    #[test]
+    fn table_limits_synthetic_cells_without_losing_remaining_lines() {
+        let md = format!(
+            "{}h\n{}---\n{}last|line",
+            "h|".repeat(255),
+            "---|".repeat(255),
+            "x|y\n".repeat(256)
+        );
+        let blocks = parse(&md);
+        let [MdBlock::Table { rows, .. }, MdBlock::Paragraph(rest)] = blocks.as_slice() else {
+            panic!("expected bounded table then prose")
+        };
+        assert!((rows.len() - 1) * 254 <= 4096);
+        assert_eq!(rows.len() - 1 + rest.text.matches("x|y").count(), 256);
+        assert!(rest.text.ends_with("last|line"));
     }
 }

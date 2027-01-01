@@ -219,6 +219,19 @@ fn markdown_rows(text: &str) -> Vec<Row> {
                 spans: text.spans,
                 style: Style::Quote,
             }),
+            // Until grid layout lands, keep the whole table in one TSV row.
+            MdBlock::Table { rows: table, .. } => {
+                let lines = table.iter().map(|row| {
+                    row.iter()
+                        .map(|cell| cell.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\t")
+                });
+                rows.push(Row::Text(
+                    lines.collect::<Vec<_>>().join("\n"),
+                    Style::Response,
+                ));
+            }
             MdBlock::Rule => rows.push(Row::Text(String::new(), Style::Rule)),
         }
     }
