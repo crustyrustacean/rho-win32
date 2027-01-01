@@ -7,7 +7,9 @@
 #![allow(unsafe_code)]
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
+};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
@@ -1127,6 +1129,21 @@ pub fn file_dialog_answer(h: HWND, edit: HWND, name: &str) -> super::app::Result
         );
     }
     press(h, IDOK.0 as u32)
+}
+
+/// Paint NOW, synchronously: `RDW_UPDATENOW` dispatches the
+/// `WM_PAINT` before this returns, so the caller's clock includes
+/// the paint and not only the keystroke that asked for it.
+pub fn paint_now(h: HWND) {
+    // SAFETY: a paint request to a live window; no pointers cross.
+    unsafe {
+        let _ = RedrawWindow(
+            Some(h),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+        );
+    }
 }
 
 /// Whether `h` is processing messages: a `WM_NULL` through a timeout

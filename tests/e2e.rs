@@ -865,10 +865,22 @@ fn typing_stays_quick_with_a_long_context() {
         // One WM_CHAR per letter, each one a paint: the keyboard's
         // own sequence, not one message with twenty letters in it.
         app.type_text(&"a".repeat(burst as usize));
-        // Every letter has been handled: the paints have happened.
+        // Every letter has been handled, and the LAST paint has
+        // completed: a fence only says the keystrokes were handled
+        // ([PAIN] #62), so the paint is forced before the clock stops.
         app.sync();
+        app.paint_now();
         let ms = t.elapsed().as_millis();
         eprintln!("PERF {burst} keystrokes over a long context: {ms} ms");
+        // And one paint, on its own: the number a scroll tick costs.
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            app.paint_now();
+        }
+        eprintln!(
+            "PERF one paint over a long context: {} us",
+            t.elapsed().as_micros() / 10
+        );
         assert!(
             ms < 4_000,
             "{burst} keystrokes took {ms} ms - typing is laggy with a long context"

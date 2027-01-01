@@ -308,6 +308,13 @@ impl App {
         win::fence(self.hwnd);
     }
 
+    /// Paint synchronously - the clock around this one includes the
+    /// paint, which a fence does not: `WM_PAINT` is generated when the
+    /// queue is idle, AFTER a posted marker has been through it.
+    pub fn paint_now(&self) {
+        win::paint_now(self.hwnd);
+    }
+
     /// The window's DPI, as the floor reads it: what turns a DIP into a
     /// pixel for a scenario that wants to probe at a drawn position.
     pub fn dpi(&self) -> (f32, f32) {

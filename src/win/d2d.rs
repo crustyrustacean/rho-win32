@@ -333,6 +333,12 @@ pub(super) struct D2dRenderer {
     /// One text layout per `Row::Text` of the transcript, in order, and
     /// where every row was placed. Both rebuilt by every `layout()`.
     row_layouts: Vec<IDWriteTextLayout>,
+    /// What each `row_layouts[i]` was built from - the row, the
+    /// width, and the height it measured. A paint that changed neither
+    /// the row nor the width reuses the layout AND the height - which
+    /// is every row but the streaming one, on every keystroke and
+    /// scroll tick ([PAIN] #62). Parallel to `row_layouts`.
+    row_cache: Vec<(app::layout::Row, f32, f32)>,
     /// The frames behind framed blocks, in draw order (behind the rows).
     frame_rects: Vec<FrameRect>,
     /// Every row of the transcript with its rect, in row order, so
@@ -416,6 +422,7 @@ struct FrameRect {
 struct Taken {
     flat: Vec<FlatRow>,
     row_layouts: Vec<IDWriteTextLayout>,
+    row_cache: Vec<(app::layout::Row, f32, f32)>,
     frame_rects: Vec<FrameRect>,
     status_layouts: Vec<IDWriteTextLayout>,
     composer_layout: Option<IDWriteTextLayout>,
@@ -476,6 +483,7 @@ impl D2dRenderer {
             layout: None,
             status_layouts: Vec::new(),
             row_layouts: Vec::new(),
+            row_cache: Vec::new(),
             frame_rects: Vec::new(),
             flat: Vec::new(),
             modal_flat: Vec::new(),
@@ -614,6 +622,10 @@ impl D2dRenderer {
             self.composer_format = make_text_format(&self.dwrite, COMPOSER_FONT_SIZE * k)?;
             self.mono_format = make_mono_format(&self.dwrite, (DOC_FONT_SIZE - 1.0) * k)?;
             self.formats_scale = frame.font_scale;
+            // Every cached layout was shaped by the OLD formats: a zoom
+            // rebuilds all of them, whatever the rows say ([PAIN] #62).
+            self.row_cache.clear();
+            self.row_layouts.clear();
         }
         let text_w = (width_dip - 2.0 * MARGIN).max(0.0);
         // SAFETY: plain DWrite calls; factories and formats are live.
@@ -866,68 +878,90 @@ impl D2dRenderer {
         let col_left = MARGIN;
         let col_right = (width_dip - MARGIN).max(col_left);
         let text_w = (col_right - col_left - 2.0 * m.padding).max(0.0);
-        self.row_layouts = frame
+        // Each text row, in flat order, wants (row, width, mono). A
+        // row whose content AND width equal what its index was last
+        // built from reuses that layout - every row but the streaming
+        // one, on every keystroke and scroll tick ([PAIN] #62). The
+        // formats are the third key, and a zoom rebuilds them above.
+        let wanted: Vec<(app::layout::Row, f32, bool)> = frame
             .transcript
             .iter()
             .flat_map(|b| b.rows.iter())
             .filter_map(|r| match r {
-                app::layout::Row::Text(t, style) => {
-                    let fmt = if matches!(
+                app::layout::Row::Text(_, style) => {
+                    let mono = matches!(
                         style,
                         app::layout::Style::CodeBlock | app::layout::Style::Output
-                    ) {
-                        &self.mono_format
-                    } else {
-                        &self.doc_format
-                    };
+                    );
                     let w = if matches!(style, app::layout::Style::CodeBlock) {
                         (text_w - 2.0 * m.padding).max(0.0)
                     } else {
                         text_w
                     };
-                    Some(build_styled_layout(&self.dwrite, fmt, t, &[], *style, w))
+                    Some((r.clone(), w, mono))
                 }
-                app::layout::Row::RichText { text, spans, style } => {
+                app::layout::Row::RichText { style, .. } => {
                     let w = if matches!(style, app::layout::Style::Quote) {
                         (text_w - 14.0).max(0.0)
                     } else {
                         text_w
                     };
-                    Some(build_styled_layout(
-                        &self.dwrite,
-                        &self.doc_format,
-                        text,
-                        spans,
-                        *style,
-                        w,
-                    ))
-                }
-                _ => None,
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let mut heights = Vec::with_capacity(self.row_layouts.len());
-        let text_styles: Vec<app::layout::Style> = frame
-            .transcript
-            .iter()
-            .flat_map(|b| b.rows.iter())
-            .filter_map(|r| match r {
-                app::layout::Row::Text(_, st) | app::layout::Row::RichText { style: st, .. } => {
-                    Some(*st)
+                    Some((r.clone(), w, false))
                 }
                 _ => None,
             })
             .collect();
-        for (l, st) in self.row_layouts.iter().zip(text_styles.iter()) {
-            let mut metrics = DWRITE_TEXT_METRICS::default();
-            // SAFETY: out-pointer to an initialized local; layout is live.
-            unsafe { l.GetMetrics(&mut metrics) }?;
-            let h = match st {
-                app::layout::Style::Rule => 10.0,
-                app::layout::Style::CodeBlock => metrics.height + 2.0 * m.padding,
-                _ => metrics.height,
-            };
-            heights.push(h);
-        }
+        let old_cache = std::mem::take(&mut self.row_cache);
+        let old_layouts = std::mem::take(&mut self.row_layouts);
+        let mut cache = Vec::with_capacity(wanted.len());
+        let mut heights = Vec::with_capacity(wanted.len());
+        self.row_layouts = wanted
+            .into_iter()
+            .enumerate()
+            .map(|(i, (row, w, mono))| -> Result<IDWriteTextLayout> {
+                let style = match &row {
+                    app::layout::Row::Text(_, st)
+                    | app::layout::Row::RichText { style: st, .. } => *st,
+                    _ => unreachable!("only text rows are wanted"),
+                };
+                if let Some((r, cw, ch)) = old_cache.get(i)
+                    && *r == row
+                    && *cw == w
+                    && let Some(l) = old_layouts.get(i)
+                {
+                    cache.push((row, w, *ch));
+                    heights.push(*ch);
+                    return Ok(l.clone());
+                }
+                let fmt = if mono {
+                    &self.mono_format
+                } else {
+                    &self.doc_format
+                };
+                let built = match &row {
+                    app::layout::Row::Text(t, style) => {
+                        build_styled_layout(&self.dwrite, fmt, t, &[], *style, w)
+                    }
+                    app::layout::Row::RichText { text, spans, style } => {
+                        build_styled_layout(&self.dwrite, fmt, text, spans, *style, w)
+                    }
+                    _ => unreachable!("only text rows are wanted"),
+                };
+                let l = built?;
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                // SAFETY: out-pointer to an initialized local; layout is live.
+                unsafe { l.GetMetrics(&mut metrics) }?;
+                let h = match style {
+                    app::layout::Style::Rule => 10.0,
+                    app::layout::Style::CodeBlock => metrics.height + 2.0 * m.padding,
+                    _ => metrics.height,
+                };
+                cache.push((row, w, h));
+                heights.push(h);
+                Ok(l)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.row_cache = cache;
         let blocks: Vec<(app::layout::Frame, Vec<app::layout::Row>)> = frame
             .transcript
             .iter()
@@ -1129,6 +1163,7 @@ impl D2dRenderer {
         let Some(layout) = self.layout.take() else {
             return Ok(());
         };
+
         // Rows and layouts for the draw, taken out so `target` (a
         // mutable borrow of self) can coexist with reading them.
         // Read before `target` borrows self mutably below.
@@ -1139,6 +1174,7 @@ impl D2dRenderer {
         let taken = Taken {
             flat: std::mem::take(&mut self.flat),
             row_layouts: std::mem::take(&mut self.row_layouts),
+            row_cache: std::mem::take(&mut self.row_cache),
             frame_rects: std::mem::take(&mut self.frame_rects),
             status_layouts: std::mem::take(&mut self.status_layouts),
             composer_layout: self.composer_layout.take(),
@@ -1236,10 +1272,13 @@ impl D2dRenderer {
                 target,
                 &taken.flat,
                 &taken.row_layouts,
-                &frame.palette,
-                frame.theme.paper,
-                base_y,
-                frame.theme.marker,
+                RowsInk {
+                    palette: &frame.palette,
+                    paper: frame.theme.paper,
+                    marker: frame.theme.marker,
+                    base_y,
+                    cull: Some((body.top, body.bottom)),
+                },
             );
             target.rt.PopAxisAlignedClip();
             // The modal, over everything in the body: the body dimmed,
@@ -1274,10 +1313,13 @@ impl D2dRenderer {
                     target,
                     &taken.modal_flat,
                     &taken.modal_text,
-                    &frame.palette,
-                    frame.theme.paper,
-                    0.0,
-                    frame.theme.marker,
+                    RowsInk {
+                        palette: &frame.palette,
+                        paper: frame.theme.paper,
+                        marker: frame.theme.marker,
+                        base_y: 0.0,
+                        cull: None,
+                    },
                 );
                 target.rt.PopAxisAlignedClip();
             }
@@ -1408,6 +1450,7 @@ impl D2dRenderer {
     fn give_back(&mut self, t: Taken) {
         self.flat = t.flat;
         self.row_layouts = t.row_layouts;
+        self.row_cache = t.row_cache;
         self.frame_rects = t.frame_rects;
         self.status_layouts = t.status_layouts;
         self.composer_layout = t.composer_layout;
@@ -1778,23 +1821,49 @@ impl D2dRenderer {
 /// the modal - what they share is the row model. `base_y` is added to
 /// every row's top and bottom (the transcript scrolls; the modal does
 /// not). Brushes only, nothing created here ([PAIN] #35).
+/// How a row list is painted: the palette and the two theme colours
+/// the rows need, where the list starts (the transcript scrolls, the
+/// modal does not), and the visible band.
+struct RowsInk<'a> {
+    palette: &'a app::layout::Palette,
+    paper: app::Rgba,
+    marker: app::Rgba,
+    base_y: f32,
+    // The visible band, `(top, bottom)` in client DIPs: a row outside
+    // it is not submitted at all. The clip alone is not enough -
+    // Direct2D processes every `DrawTextLayout` it is given, clipped or
+    // not, and a transcript of many 13 KB code blocks spent most of
+    // its paint below the viewport ([PAIN] #62). `None` draws all
+    // (the modal, whose rows all fit).
+    cull: Option<(f32, f32)>,
+}
+
 fn draw_rows(
     target: &mut Target,
     rows: &[FlatRow],
     layouts: &[IDWriteTextLayout],
-    palette: &app::layout::Palette,
-    paper: app::Rgba,
-    base_y: f32,
-    marker: app::Rgba,
+    ink: RowsInk<'_>,
 ) {
+    let RowsInk {
+        palette,
+        paper,
+        marker,
+        base_y,
+        cull,
+    } = ink;
     let m = app::layout::Metrics::default();
     // SAFETY: target and brushes are live, and every layout was built
     // at layout time; nothing here can fail ([PAIN] #35).
     unsafe {
-        for row in rows {
+        'rows: for row in rows {
             let mut r = row.rect;
             r.top += base_y;
             r.bottom += base_y;
+            if let Some((top, bottom)) = cull
+                && (r.bottom <= top || r.top >= bottom)
+            {
+                continue 'rows;
+            }
             // The keyboard cursor: a bar in the theme's marker colour
             // at the row's left edge, before the row itself.
             if row.selected {
