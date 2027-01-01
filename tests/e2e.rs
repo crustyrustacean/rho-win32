@@ -1351,3 +1351,58 @@ fn a_plain_second_launch_hands_off_and_makes_no_window() {
         },
     );
 }
+
+/// A drag that goes LEFT from the right half of a glyph takes that
+/// glyph. The user pressed on the "r" of "computer" and dragged left;
+/// the copy was "compute" - the pressed glyph was the one left out,
+/// because the press anchored at the glyph's START and a leftward
+/// drag selects what is before the anchor ([PAIN] #63). No other
+/// scenario drags right to left, so no other one could see it.
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn a_drag_left_from_a_glyph_includes_the_glyph_it_started_on() {
+    support::run(
+        "selection: a leftward drag from a glyph takes the glyph",
+        || {
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            app.type_text("computer");
+            app.key(0x0D);
+            app.wait_text("The function is empty.")?;
+            app.sync();
+            // The user message's text row: "computer", one row, block 1.
+            let (x, y, w, h) =
+                support::wait_for("the user message's text row", support::secs(5), || {
+                    app.text_row_rect(1)
+                })?;
+            let y0 = y + h / 2;
+            // Start on the "r" - the last eighth of the word - and drag
+            // left to the "c".
+            let (x0, x1) = (x + w * 7 / 8 + w / 16, x + 1);
+            app.drag(x0, y0, x1, y0);
+            app.sync();
+            // What the app holds, read back: the anchor must be the
+            // "r" (utf16 7) and the focus the "c" (0).
+            assert_eq!(
+                app.selection(),
+                "1.0.7-1.0.0-computer",
+                "the press must anchor on the glyph it was on, and the leftward drag must include it"
+            );
+            app.command(id_of(Command::Copy));
+            app.sync();
+            let copied = support::wait_for(
+                "the clipboard to hold the swept word",
+                support::secs(5),
+                || {
+                    let t = win::clipboard_text(app.hwnd)?;
+                    (!t.is_empty()).then_some(t)
+                },
+            )?;
+            assert_eq!(
+                copied, "computer",
+                "the glyph the press was on must be the selection's edge"
+            );
+            Ok(())
+        },
+    );
+}

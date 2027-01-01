@@ -157,6 +157,18 @@ pub const MSG_QUERY_HEADER_HEIGHT: u32 = windows::Win32::UI::WindowsAndMessaging
 pub const MSG_QUERY_CONTENT_HEIGHT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 107;
 pub const MSG_QUERY_BUTTON_RECT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 108;
 pub const MSG_QUERY_TEXT_ROW_RECT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 109;
+pub const MSG_QUERY_SELECTION: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 110;
+
+/// The transcript selection as the app holds it: `anchor-focus-text`,
+/// positions as `block.row.utf16`, or "none".
+pub fn query_selection(h: HWND) -> String {
+    // SAFETY: a message in the app's own range to a window of any
+    // process; the arm sets the title and returns 0.
+    unsafe {
+        let _ = SendMessageW(h, MSG_QUERY_SELECTION, None, None);
+    }
+    text(h)
+}
 
 /// The transcript's total laid-out height, in physical pixels - the
 /// zoom scenario's ruler: bigger type lays the same text out taller.

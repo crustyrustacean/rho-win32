@@ -1607,6 +1607,9 @@ impl D2dRenderer {
             block,
             row,
             utf16: metrics.textPosition,
+            // The half of the glyph the mouse is on: kept, because the
+            // app decides what a press grabs ([PAIN] #63).
+            trailing: trailing.as_bool(),
         })
     }
 
@@ -1697,6 +1700,11 @@ impl D2dRenderer {
         unsafe { layout.GetMetrics(&mut metrics) }.ok()?;
         let (_, dy) = self.dpi(hwnd);
         let text_w = (metrics.width * dy / 96.0).round() as i32;
+        // And the text's LEFT, which a code block and a quote shift
+        // inside the row - the same shift the draw applies, so a probe
+        // at the answer's left edge is on glyph 0 ([PAIN] #63).
+        let (dx, _) = text_origin(flat.style);
+        let x = x + (dx * dy / 96.0).round() as i32;
         Some((x, y, text_w, h))
     }
 

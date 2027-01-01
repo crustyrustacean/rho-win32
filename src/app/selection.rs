@@ -11,12 +11,48 @@
 
 use super::layout::Row;
 
-/// A logical position in the transcript.
+/// A logical position in the transcript: the glyph at `utf16` (its
+/// start), and whether the mouse was past that glyph's midpoint when
+/// the floor found it. `trailing` is what makes a press grab the glyph
+/// it is on: a leftward drag from the right half selects FROM the
+/// glyph, a rightward one THROUGH it ([PAIN] #63).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pos {
     pub block: usize,
     pub row: usize,
     pub utf16: u32,
+    pub trailing: bool,
+}
+
+impl Pos {
+    /// The boundary this position names when it is the selection's
+    /// LEFT edge: the glyph's start - the pressed glyph is inside,
+    /// whichever half of it the mouse was on.
+    pub fn left_edge(&self) -> u32 {
+        self.utf16
+    }
+
+    /// The boundary when it is the RIGHT edge: past the glyph - the
+    /// pressed glyph is inside from this side too. A press grabs the
+    /// glyph, not a boundary; where the drag ENDS is the user's own
+    /// edge, and `Pos::release_edge` reads the half there.
+    pub fn right_edge(&self) -> u32 {
+        self.utf16 + 1
+    }
+
+    /// The boundary for the FOCUS - where the drag ends: the mouse's
+    /// own half of the glyph decides, so a drag that stops on a
+    /// glyph's left half selects up to it and one that stops on its
+    /// right half selects through it, as in every text editor.
+    pub fn release_edge(&self, left: bool) -> u32 {
+        if left {
+            self.utf16
+        } else if self.trailing {
+            self.utf16 + 1
+        } else {
+            self.utf16
+        }
+    }
 }
 
 /// A selection: where it started, where it ended, and the text it
@@ -77,12 +113,37 @@ pub fn ranges(rows: &[Vec<Row>], sel: &Selection) -> Vec<(usize, usize, usize, u
                 continue;
             };
             let units = t.encode_utf16().count();
+            // Which end is the anchor (the press: the glyph is the
+            // user's, both halves) and which the focus (the release:
+            // the mouse's half is the edge) - `ordered` has put them
+            // in document order, so the anchor may be either.
+            let (anchor_is_from, anchor_is_to) = (sel.anchor <= sel.focus, sel.anchor > sel.focus);
             let (a, z) = if b == from.block && r == from.row && b == to.block && r == to.row {
-                (from.utf16 as usize, to.utf16 as usize)
+                let a = if anchor_is_from {
+                    from.left_edge()
+                } else {
+                    from.release_edge(true)
+                };
+                let z = if anchor_is_to {
+                    to.right_edge()
+                } else {
+                    to.release_edge(false)
+                };
+                (a as usize, z as usize)
             } else if b == from.block && r == from.row {
-                (from.utf16 as usize, units)
+                let a = if anchor_is_from {
+                    from.left_edge()
+                } else {
+                    from.release_edge(true)
+                };
+                (a as usize, units)
             } else if b == to.block && r == to.row {
-                (0, to.utf16 as usize)
+                let z = if anchor_is_to {
+                    to.right_edge()
+                } else {
+                    to.release_edge(false)
+                };
+                (0, z as usize)
             } else {
                 (0, units)
             };

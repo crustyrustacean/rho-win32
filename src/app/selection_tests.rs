@@ -74,11 +74,13 @@ fn a_selection_within_one_row_is_sliced_by_utf16_offset() {
             block: 2,
             row: r,
             utf16: 6,
+            trailing: false,
         },
         selection::Pos {
             block: 2,
             row: r,
             utf16: 10,
+            trailing: false,
         },
     );
     assert_eq!(sel.text, "beta");
@@ -93,11 +95,13 @@ fn a_selection_across_blocks_inserts_a_blank_line() {
             block: 2,
             row: text_row(&s, 2),
             utf16: 6,
+            trailing: false,
         },
         selection::Pos {
             block: 3,
             row: text_row(&s, 3),
             utf16: 5,
+            trailing: false,
         },
     );
     assert_eq!(sel.text, "beta gamma\n\ndelta");
@@ -107,17 +111,42 @@ fn a_selection_across_blocks_inserts_a_blank_line() {
 fn a_selection_is_read_in_document_order_whichever_way_it_was_made() {
     let s = two_messages();
     let r = text_row(&s, 2);
+    // Anchor on the space after "beta" (10), dragged left onto the
+    // "b" (6). The ANCHOR is the press: its glyph is the user's, so
+    // the trailing space is in. The focus is the release on the "b"'s
+    // left half: the edge is the "b"'s start. "beta " either way.
     let sel = select(
         &s,
         selection::Pos {
             block: 2,
             row: r,
             utf16: 10,
+            trailing: false,
         },
         selection::Pos {
             block: 2,
             row: r,
             utf16: 6,
+            trailing: false,
+        },
+    );
+    assert_eq!(sel.text, "beta ");
+    // The same two positions with the press on the "b" and the release
+    // on the space: the "b" is the anchor's glyph and the space is the
+    // release's left half - so "beta" without it.
+    let sel = select(
+        &s,
+        selection::Pos {
+            block: 2,
+            row: r,
+            utf16: 6,
+            trailing: false,
+        },
+        selection::Pos {
+            block: 2,
+            row: r,
+            utf16: 10,
+            trailing: false,
         },
     );
     assert_eq!(sel.text, "beta");
@@ -132,11 +161,13 @@ fn a_stale_position_yields_no_text_rather_than_panicking() {
             block: 2,
             row: text_row(&s, 2),
             utf16: 6,
+            trailing: false,
         },
         selection::Pos {
             block: 9,
             row: 0,
             utf16: 2,
+            trailing: false,
         },
     );
     assert_eq!(sel.text, "", "a block that is not there selects nothing");
@@ -166,11 +197,13 @@ fn two_rows_in_one_block_are_joined_by_one_newline() {
             block: 0,
             row: heading,
             utf16: 0,
+            trailing: false,
         },
         selection::Pos {
             block: 0,
             row: body,
             utf16: 4,
+            trailing: false,
         },
     );
     assert_eq!(sel.text, "Title\nbody");
@@ -190,11 +223,13 @@ fn copy_puts_the_selection_on_the_clipboard_and_keeps_it() {
             block: 2,
             row: text_row(&s, 2),
             utf16: 6,
+            trailing: false,
         },
         selection::Pos {
             block: 2,
             row: text_row(&s, 2),
             utf16: 10,
+            trailing: false,
         },
     ));
     let effects = handle_command(&mut s, Command::Copy);
@@ -233,11 +268,13 @@ fn a_plain_click_clears_the_selection() {
             block: 2,
             row: text_row(&s, 2),
             utf16: 6,
+            trailing: false,
         },
         selection::Pos {
             block: 2,
             row: text_row(&s, 2),
             utf16: 10,
+            trailing: false,
         },
     ));
     s.handle_body_click(false);
@@ -271,11 +308,13 @@ fn a_drag_from_a_to_b_selects_the_text_between_them() {
         block: 2,
         row: r,
         utf16: 6,
+        trailing: false,
     };
     let b = selection::Pos {
         block: 2,
         row: r,
         utf16: 10,
+        trailing: false,
     };
     s.selection_anchor(a);
     s.selection_extend(b);
@@ -297,6 +336,7 @@ fn a_press_and_release_at_one_place_clears_the_selection() {
         block: 2,
         row: r,
         utf16: 6,
+        trailing: false,
     };
     s.selection_anchor(p);
     s.selection_end(p, &all_rows(&s));
@@ -313,12 +353,14 @@ fn a_drag_back_to_its_start_clears() {
         block: 2,
         row: r,
         utf16: 6,
+        trailing: false,
     };
     s.selection_anchor(a);
     s.selection_extend(selection::Pos {
         block: 2,
         row: r,
         utf16: 12,
+        trailing: false,
     });
     s.selection_end(a, &all_rows(&s));
     assert!(s.selection.is_none());
@@ -337,11 +379,13 @@ fn the_ranges_of_a_selection_are_per_row() {
             block: 2,
             row: r2,
             utf16: 6,
+            trailing: false,
         },
         selection::Pos {
             block: 3,
             row: r3,
             utf16: 5,
+            trailing: false,
         },
     );
     let rows = all_rows(&s);
@@ -367,11 +411,13 @@ fn the_ranges_of_a_selection_inside_one_row() {
             block: 2,
             row: r,
             utf16: 6,
+            trailing: false,
         },
         selection::Pos {
             block: 2,
             row: r,
             utf16: 10,
+            trailing: false,
         },
     );
     assert_eq!(selection::ranges(&all_rows(&s), &sel), vec![(2, r, 6, 10)]);
@@ -388,11 +434,13 @@ fn escape_clears_a_selection_when_nothing_else_claims_it() {
             block: 2,
             row: text_row(&s, 2),
             utf16: 6,
+            trailing: false,
         },
         selection::Pos {
             block: 2,
             row: text_row(&s, 2),
             utf16: 10,
+            trailing: false,
         },
     ));
     let effects = handle_key(
@@ -421,11 +469,13 @@ fn escape_while_busy_still_aborts_rather_than_clearing() {
             block: 2,
             row: text_row(&s, 2),
             utf16: 6,
+            trailing: false,
         },
         selection::Pos {
             block: 2,
             row: text_row(&s, 2),
             utf16: 10,
+            trailing: false,
         },
     ));
     s.busy = true;
@@ -515,5 +565,96 @@ fn a_cut_whose_write_failed_leaves_the_draft_and_says_so() {
     assert!(
         effects.iter().any(|e| matches!(e, Effect::Report(_))),
         "{effects:?}"
+    );
+}
+
+/// A press on the RIGHT half of a glyph and a drag to the LEFT must
+/// select FROM that glyph - the glyph you pressed on is yours. The
+/// user: pressed on the "r" of "computer", dragged left, and the copy
+/// was "compute" ([PAIN] #63 survived its first fix). The anchor is a
+/// boundary, and which boundary only the first move can decide: so
+/// the press records the glyph (`utf16` is its start, `trailing` says
+/// the mouse was past its midpoint) and the first extend resolves it.
+#[test]
+fn a_drag_left_from_the_right_half_of_a_glyph_takes_the_glyph() {
+    let mut s = two_messages();
+    let r = text_row(&s, 2);
+    // Press on "t" in "alpha beta": the "t" starts at 8, "a" ends it at 9.
+    let on_t = selection::Pos {
+        block: 2,
+        row: r,
+        utf16: 8,
+        trailing: true,
+    };
+    s.selection_anchor(on_t);
+    // Drag left onto the "b" (6), its left half.
+    let on_b = selection::Pos {
+        block: 2,
+        row: r,
+        utf16: 6,
+        trailing: false,
+    };
+    s.selection_extend(on_b);
+    s.selection_end(on_b, &all_rows(&s));
+    assert_eq!(
+        s.selection.as_ref().map(|sel| sel.text.as_str()),
+        Some("bet"),
+        "the glyph the press was on must be the selection's edge"
+    );
+}
+
+/// And a drag RIGHT from the same press takes the glyph too: "t" and
+/// onward. The two tests together are the rule - the pressed glyph
+/// belongs to the selection whichever way the drag leaves it.
+#[test]
+fn a_drag_right_from_the_right_half_of_a_glyph_takes_the_glyph() {
+    let mut s = two_messages();
+    let r = text_row(&s, 2);
+    let on_t = selection::Pos {
+        block: 2,
+        row: r,
+        utf16: 8,
+        trailing: true,
+    };
+    // Release on the LEFT half of the "a" at 9: the right edge is the
+    // glyph's start, so "t" and the "a" at 9 are in, and the glyph
+    // under the mouse is not - the mirror of the leftward case. (The
+    // row is "alpha beta"; "t" is at 8, "a" at 9.)
+    let end = selection::Pos {
+        block: 2,
+        row: r,
+        utf16: 9,
+        trailing: false,
+    };
+    s.selection_anchor(on_t);
+    s.selection_extend(end);
+    s.selection_end(end, &all_rows(&s));
+    assert_eq!(s.selection.as_ref().map(|sel| sel.text.as_str()), Some("t"));
+}
+
+/// Press on the right half of "t", release on the right half of the
+/// "a" after it: both glyphs are the user's - "ta".
+#[test]
+fn a_drag_right_ending_on_a_glyphs_right_half_takes_that_glyph() {
+    let mut s = two_messages();
+    let r = text_row(&s, 2);
+    let on_t = selection::Pos {
+        block: 2,
+        row: r,
+        utf16: 8,
+        trailing: true,
+    };
+    let on_a = selection::Pos {
+        block: 2,
+        row: r,
+        utf16: 9,
+        trailing: true,
+    };
+    s.selection_anchor(on_t);
+    s.selection_extend(on_a);
+    s.selection_end(on_a, &all_rows(&s));
+    assert_eq!(
+        s.selection.as_ref().map(|sel| sel.text.as_str()),
+        Some("ta")
     );
 }

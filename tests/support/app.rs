@@ -537,6 +537,12 @@ impl App {
         win::query_text_row_rect(self.hwnd, block)
     }
 
+    /// The transcript selection as the app holds it, for a drag's
+    /// diagnosis: `anchor-focus-text`.
+    pub fn selection(&self) -> String {
+        win::query_selection(self.hwnd)
+    }
+
     pub fn wheel(&self, notches: i16) {
         const WM_MOUSEWHEEL: u32 = 0x020A;
         let w = ((notches as i32) * 120) << 16;

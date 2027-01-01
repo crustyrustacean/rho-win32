@@ -111,6 +111,12 @@ pub(super) const MSG_QUERY_BUTTON_RECT: u32 = WM_APP + 108;
 /// or "none". `wParam` is the block. WM_APP + 109.
 pub(super) const MSG_QUERY_TEXT_ROW_RECT: u32 = WM_APP + 109;
 
+/// The harness asks what the transcript selection IS right now - the
+/// diagnostic for a drag that copied the wrong thing: anchor and focus
+/// as `block.row.utf16` each, then the text, `-`-joined. "none" when
+/// nothing is selected. WM_APP + 110.
+pub(super) const MSG_QUERY_SELECTION: u32 = WM_APP + 110;
+
 /// The harness's fence. `SendMessage(WM_NULL)` is NOT a fence: a sent
 /// message is dispatched at the target's next queue poll, BEFORE the
 /// posted messages already in its queue - so a read right after a
@@ -328,6 +334,24 @@ unsafe fn dispatch(
                 .with_bundle(|b| b.renderer.button_rect_px(hwnd, wparam.0, &label))
                 .flatten();
             answer_in_title(hwnd, rect.map_or_else(none_text, rect_text));
+            Ok(LRESULT(0))
+        }
+        MSG_QUERY_SELECTION => {
+            let text = bundle(hwnd).with_bundle(|b| {
+                b.state.selection.as_ref().map(|sel| {
+                    format!(
+                        "{}.{}.{}-{}.{}.{}-{}",
+                        sel.anchor.block,
+                        sel.anchor.row,
+                        sel.anchor.utf16,
+                        sel.focus.block,
+                        sel.focus.row,
+                        sel.focus.utf16,
+                        sel.text.replace(['\r', '\n'], "\n")
+                    )
+                })
+            });
+            answer_in_title(hwnd, text.flatten().unwrap_or_else(|| "none".into()));
             Ok(LRESULT(0))
         }
         MSG_QUERY_TEXT_ROW_RECT => {
