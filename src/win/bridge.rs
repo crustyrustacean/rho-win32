@@ -22,11 +22,22 @@
 //       Bounded: one box per in-flight line, at shutdown only. Said out
 //       loud rather than hidden behind an Arc<AtomicBool> handshake.
 //
-// The payload is `Option<String>`: `Some(line)` is one stdout line, `None`
-// is EOF - the pipe closed, so the reader thread's last post says so, once.
+// The payload is `Line`: `Text` is one stdout line, `Closed` is EOF - the
+// pipe closed - and carries HOW rho left (its exit code and the tail of
+// its stderr, which the reaper gathered before posting). The reader
+// thread's last post is a `Closed`, once.
 
+use crate::app::rpc::Exit;
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+/// What a reader thread hands the window: one line, or the news that rho
+/// left and how.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Line {
+    Text(String),
+    Closed(Exit),
+}
 
 /// The message a reader thread posts. WM_APP and up are the application's
 /// own range: no window class, no control, and nothing in the OS sends it.
@@ -39,7 +50,7 @@ pub(super) const MSG_RHO_LINE: u32 = WM_APP + 1;
 /// SAFETY: `hwnd` must be a handle that was live when the reader was
 /// spawned. The window may have gone by the time this runs: the post then
 /// fails and the box leaks ([PAIN] #22b), which is bounded and accepted.
-pub(super) unsafe fn post_line(hwnd: HWND, line: Option<String>) {
+pub(super) unsafe fn post_line(hwnd: HWND, line: Line) {
     let raw = Box::into_raw(Box::new(line));
     // SAFETY: plain Win32 call. On failure the box leaks ([PAIN] #22b).
     let _ = unsafe {
@@ -58,12 +69,12 @@ pub(super) unsafe fn post_line(hwnd: HWND, line: Option<String>) {
 ///
 /// SAFETY: `lparam` must be exactly the value a reader thread posted, and
 /// `take_line` must be called exactly once per message.
-pub(super) unsafe fn take_line(lparam: LPARAM) -> Option<Option<String>> {
+pub(super) unsafe fn take_line(lparam: LPARAM) -> Option<Line> {
     if lparam.0 == 0 {
         return None;
     }
     // SAFETY: from Box::into_raw in `post_line`; freed here, once.
-    Some(*unsafe { Box::from_raw(lparam.0 as *mut Option<String>) })
+    Some(*unsafe { Box::from_raw(lparam.0 as *mut Line) })
 }
 
 #[cfg(test)]
@@ -81,10 +92,10 @@ mod tests {
         assert!(unsafe { take_line(LPARAM(0)) }.is_none());
         // A boxed payload round-trips through the raw pointer exactly as the
         // message carries it.
-        let boxed = Box::into_raw(Box::new(Some("line".to_owned())));
+        let boxed = Box::into_raw(Box::new(Line::Text("line".to_owned())));
         // SAFETY: `boxed` is the pointer `Box::into_raw` just returned,
         // exactly what a posted lparam would carry; taken once.
         let taken = unsafe { take_line(LPARAM(boxed as isize)) };
-        assert_eq!(taken, Some(Some("line".to_owned())));
+        assert_eq!(taken, Some(Line::Text("line".to_owned())));
     }
 }

@@ -252,14 +252,17 @@ impl AppState {
                 effects.extend(self.replace_session_stats());
                 effects
             }
-            RhoEvent::Closed => {
+            RhoEvent::Closed { exit } => {
                 self.connection = super::Connection::Closed;
                 // Any refresh in flight will never be answered.
                 if self.usage.status == StatsStatus::Loading {
                     self.reset_stats(StatsStatus::Unavailable);
                 }
-                self.transcript
-                    .push(ChatBlock::Info("rho process exited.".into()));
+                // The code and the tail of stderr, when there is anything
+                // to say beyond "exited" (`describe_exit` decides).
+                for b in super::describe_exit(&exit) {
+                    self.transcript.push(b);
+                }
                 self.stop_working();
                 Effects::one(Effect::Repaint)
             }

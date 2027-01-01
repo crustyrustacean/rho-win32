@@ -5,6 +5,14 @@
 use std::io::{BufRead, Write};
 
 fn main() {
+    // Die before `ready`, as the real rho does on an unknown argument -
+    // and say why, on stderr, where only a reaper will find it.
+    if fake_rho::die_on_start() {
+        eprintln!("error: unexpected argument '--isolated' found");
+        eprintln!();
+        eprintln!("Usage: rho.exe --accept-external-provider");
+        std::process::exit(2);
+    }
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     // SAFETY-free: nothing here is unsafe. The allow is for the lint on

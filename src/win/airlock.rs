@@ -713,8 +713,8 @@ unsafe fn on_rho_line(hwnd: HWND, lparam: LPARAM) {
     };
     let effects = bundle(hwnd)
         .with(|s| match line {
-            Some(text) => app::handle_line(s, &text),
-            None => app::handle_closed(s),
+            bridge::Line::Text(text) => app::handle_line(s, &text),
+            bridge::Line::Closed(exit) => app::handle_closed_with(s, exit),
         })
         .unwrap_or_else(Effects::none);
     act(hwnd, effects);

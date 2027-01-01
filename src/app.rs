@@ -2221,10 +2221,39 @@ pub fn handle_line(s: &mut AppState, line: &str) -> Effects {
     s.handle_event(event)
 }
 
-/// rho's stdout closed: the process exited, or was never started. The
-/// same door as every other event from rho.
+/// rho's stdout closed, cleanly or not known yet: the door every other
+/// event uses.
 pub fn handle_closed(s: &mut AppState) -> Effects {
-    s.handle_event(rpc::RhoEvent::Closed)
+    handle_closed_with(s, rpc::Exit::default())
+}
+
+/// rho left, and the floor knows how: the exit code and stderr tail go
+/// through the same door.
+pub fn handle_closed_with(s: &mut AppState, exit: rpc::Exit) -> Effects {
+    s.handle_event(rpc::RhoEvent::Closed { exit })
+}
+
+/// What the transcript says when rho leaves. Pure: code in, words out.
+/// A clean exit (0, or no code) is one line; anything else names the code
+/// and quotes the last lines of stderr, which is where a child that died
+/// before `ready` says why ("unexpected argument '--isolated' found").
+/// The tail is capped: a wall of log is not a diagnosis.
+pub fn describe_exit(exit: &rpc::Exit) -> Vec<block::ChatBlock> {
+    const TAIL: usize = 6;
+    let code = exit.code.unwrap_or(0);
+    if code == 0 && exit.stderr_tail.is_empty() {
+        return vec![block::ChatBlock::Info("rho process exited.".into())];
+    }
+    let mut out = Vec::new();
+    let head = match exit.code {
+        Some(c) => format!("rho process exited (code {c})."),
+        None => "rho process exited (not reaped).".to_owned(),
+    };
+    out.push(block::ChatBlock::Info(head));
+    for line in exit.stderr_tail.iter().rev().take(TAIL).rev() {
+        out.push(block::ChatBlock::Info(format!("[rho] {line}")));
+    }
+    out
 }
 
 impl AppState {
@@ -2688,6 +2717,93 @@ fn main() {}
         let _ = handle_line(&mut s, "garbage");
         let _ = handle_line(&mut s, r#"{"method":"something/new"}"#);
         assert_eq!(s.connection, Connection::Starting);
+    }
+
+    /// rho died before `ready`, exit 2, and said why on stderr: the
+    /// transcript names the code and quotes the reason - so the operator
+    /// never has to guess what the window swallowed.
+    #[test]
+    fn an_abnormal_exit_is_described_with_its_code_and_the_tail_of_stderr() {
+        let exit = rpc::Exit {
+            code: Some(2),
+            stderr_tail: vec![
+                "session: C:/x.jsonl".to_owned(),
+                "error: unexpected argument '--isolated' found".to_owned(),
+            ],
+        };
+        let lines = describe_exit(&exit);
+        let texts: Vec<String> = lines
+            .iter()
+            .map(|b| match b {
+                block::ChatBlock::Info(t) => t.clone(),
+                _ => String::new(),
+            })
+            .collect();
+        assert_eq!(texts[0], "rho process exited (code 2).");
+        assert!(
+            texts[2].contains("unexpected argument '--isolated'"),
+            "{texts:?}"
+        );
+        assert_eq!(texts.len(), 3, "the head and both stderr lines: {texts:?}");
+    }
+
+    /// A clean exit is still one quiet line - nothing to quote.
+    #[test]
+    fn a_clean_exit_is_one_line() {
+        let lines = describe_exit(&rpc::Exit {
+            code: Some(0),
+            stderr_tail: vec!["session: C:/x.jsonl".to_owned()],
+        });
+        let texts: Vec<String> = lines
+            .iter()
+            .map(|b| match b {
+                block::ChatBlock::Info(t) => t.clone(),
+                _ => String::new(),
+            })
+            .collect();
+        assert_eq!(texts[0], "rho process exited (code 0).");
+        assert!(
+            texts[1].contains("session:"),
+            "a code-0 exit with stderr still shows it: {texts:?}"
+        );
+    }
+
+    /// The tail is capped: a wall of log is not a diagnosis.
+    #[test]
+    fn the_stderr_tail_is_capped_at_six_lines() {
+        let exit = rpc::Exit {
+            code: Some(101),
+            stderr_tail: (0..30).map(|i| format!("line {i}")).collect(),
+        };
+        let lines = describe_exit(&exit);
+        assert_eq!(lines.len(), 7, "head + six");
+        let last = match lines.last() {
+            Some(block::ChatBlock::Info(t)) => t.clone(),
+            _ => String::new(),
+        };
+        assert!(
+            last.ends_with("line 29"),
+            "the LAST six, newest last: {last}"
+        );
+    }
+
+    /// The event carries the facts into the state machine, and the state
+    /// machine hands them to `describe_exit`.
+    #[test]
+    fn a_closed_event_with_an_exit_code_reaches_the_transcript() {
+        let mut s = AppState::default();
+        let _ = handle_line(&mut s, r#"{"method":"ready","params":{}}"#);
+        handle_closed_with(
+            &mut s,
+            rpc::Exit {
+                code: Some(2),
+                stderr_tail: vec!["error: nope".to_owned()],
+            },
+        );
+        assert_eq!(s.connection, Connection::Closed);
+        let shown = visible_text(&s);
+        assert!(shown.contains("rho process exited (code 2)."), "{shown}");
+        assert!(shown.contains("error: nope"), "{shown}");
     }
 
     #[test]

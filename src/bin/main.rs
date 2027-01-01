@@ -14,7 +14,10 @@ fn main() -> rho_win32::Result<()> {
     // refused ones are reported on, not silently dropped.
     let launch_args = rho_win32::app::launch_args();
     for refused in &launch_args.refused {
-        eprintln!("rho-win32: not passing {refused} to rho (not a session argument)");
+        // Not a console: a GUI-subsystem process has none. The window's log.
+        rho_win32::win::note(&format!(
+            "rho-win32: not passing {refused} to rho (not a session argument)"
+        ));
     }
     rho_win32::win::run(1024, 768, Default::default(), launch_args)
 }

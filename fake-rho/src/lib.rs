@@ -73,6 +73,13 @@ pub struct Replier {
     imported: Vec<String>,
 }
 
+/// Whether this fake should die the way the real rho does on an argument
+/// it does not know: exit 2, the reason on stderr, nothing on stdout and
+/// no stdin read. `RHO_FAKE_DIE=1` - the exit-report scenarios.
+pub fn die_on_start() -> bool {
+    std::env::var_os("RHO_FAKE_DIE").is_some()
+}
+
 /// Whether this fake advertises `sessionTransfer` and `sessionExport`: the
 /// harness sets `RHO_FAKE_IMPORT=1` to stand in for a rho new enough to
 /// import and export sessions. (The name predates export; it covers both.)

@@ -28,6 +28,7 @@ mod dialog;
 mod icon;
 mod import;
 mod instance;
+mod log;
 mod menu;
 mod message;
 mod paint;
@@ -68,6 +69,12 @@ use menu::Menu;
 /// One window per call, and the call does not return while it lives. To
 /// change what the app IS, change `app.rs`; to change how it is DRIVEN,
 /// change win/airlock.rs; to change how it is DRAWN, change win/d2d.rs.
+/// One line for the window's log, from outside the floor (the bin's
+/// startup notes). The same file `rho`'s stderr and the exit report go to.
+pub fn note(line: &str) {
+    log::log(line);
+}
+
 pub fn run(width: i32, height: i32, state: AppState, launch_args: app::LaunchArgs) -> Result<()> {
     // One app, one window (win/instance.rs) - unless the launch asked to
     // be isolated (`--new`, or the harness's RHO_WIN32_ISOLATED=1): then
@@ -90,7 +97,7 @@ pub fn run(width: i32, height: i32, state: AppState, launch_args: app::LaunchArg
                 if instance::handoff() {
                     return Ok(());
                 }
-                eprintln!("single instance: no window to hand off to; running as the app");
+                log::log("single instance: no window to hand off to; running as the app");
                 None
             }
         }

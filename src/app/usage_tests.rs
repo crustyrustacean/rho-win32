@@ -216,7 +216,9 @@ fn missing_cost_is_not_a_confirmed_zero() {
 #[test]
 fn disconnect_ends_pending_stats_refresh() {
     let mut app = replace(resume());
-    app.handle_event(RhoEvent::Closed);
+    app.handle_event(RhoEvent::Closed {
+        exit: Default::default(),
+    });
     assert_unknown(&app, "unavailable");
 }
 

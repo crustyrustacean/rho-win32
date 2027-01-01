@@ -164,7 +164,16 @@ pub struct Request {
 /// The requests in flight, by id: what the app uses to route an answer.
 pub type Pending = HashMap<u64, RequestKind>;
 
-/// What one stdout line was.
+/// How rho left, when it left on its own: the exit code (None if it could
+/// not be reaped) and the last lines of its stderr - the only place a
+/// child that dies before saying anything can explain itself.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Exit {
+    pub code: Option<i32>,
+    pub stderr_tail: Vec<String>,
+}
+
+/// What one stdout line was - or how rho left.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RhoEvent {
     Ready,
@@ -232,7 +241,11 @@ pub enum RhoEvent {
     /// from a line - the floor raises it when the reader thread sees EOF -
     /// but it is an event like the rest, so the state machine has ONE
     /// front door for everything that comes from rho.
-    Closed,
+    /// rho's stdout closed. `exit` is filled in by the floor's reaper; a
+    /// plain `Closed` (no facts) reads as a clean exit.
+    Closed {
+        exit: Exit,
+    },
 }
 
 /// Parse one stdout line into an event, routing answers through `pending`.

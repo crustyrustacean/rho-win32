@@ -399,6 +399,35 @@ fn export_session_is_refused_by_an_old_rho_with_a_box_that_says_why() {
     );
 }
 
+/// rho dies before `ready` - exit 2, the reason on stderr, as the real
+/// rho does on an argument it does not know. The window used to say only
+/// "rho process exited."; now it names the code and quotes the reason, so
+/// the operator never has to guess what the child swallowed.
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn a_child_that_dies_with_code_2_is_reported_with_its_code_and_stderr() {
+    support::run(
+        "exit: a rho that exits 2 before ready is reported with its code and the reason from stderr",
+        || {
+            let fake = support::fake_rho()?;
+            let fake = fake.to_string_lossy().into_owned();
+            let app = App::launch_with(&[], &[("RHO_PATH", &fake), ("RHO_FAKE_DIE", "1")])?;
+            app.wait_title("disconnected")?;
+            support::wait_for(
+                "the exit report in the transcript",
+                support::secs(5),
+                || {
+                    let shown = app.visible_text();
+                    (shown.contains("rho process exited (code 2).")
+                        && shown.contains("unexpected argument '--isolated' found"))
+                    .then_some(())
+                },
+            )?;
+            Ok(())
+        },
+    );
+}
+
 #[test]
 #[ignore = "launches the window; the gate runs it with --ignored"]
 fn escape_aborts_a_running_turn() {
