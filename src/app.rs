@@ -2240,16 +2240,19 @@ pub fn handle_closed_with(s: &mut AppState, exit: rpc::Exit) -> Effects {
 /// The tail is capped: a wall of log is not a diagnosis.
 pub fn describe_exit(exit: &rpc::Exit) -> Vec<block::ChatBlock> {
     const TAIL: usize = 6;
-    let code = exit.code.unwrap_or(0);
+    // No code means the WINDOW closed and took rho with it (`kill` got
+    // there before the reaper): a normal shutdown, and the budget lines
+    // rho happened to print are not a diagnosis. One quiet line.
+    let Some(code) = exit.code else {
+        return vec![block::ChatBlock::Info("rho process exited.".into())];
+    };
     if code == 0 && exit.stderr_tail.is_empty() {
         return vec![block::ChatBlock::Info("rho process exited.".into())];
     }
     let mut out = Vec::new();
-    let head = match exit.code {
-        Some(c) => format!("rho process exited (code {c})."),
-        None => "rho process exited (not reaped).".to_owned(),
-    };
-    out.push(block::ChatBlock::Info(head));
+    out.push(block::ChatBlock::Info(format!(
+        "rho process exited (code {code})."
+    )));
     for line in exit.stderr_tail.iter().rev().take(TAIL).rev() {
         out.push(block::ChatBlock::Info(format!("[rho] {line}")));
     }
@@ -2766,6 +2769,19 @@ fn main() {}
             texts[1].contains("session:"),
             "a code-0 exit with stderr still shows it: {texts:?}"
         );
+    }
+
+    /// No code at all: the window closed and took rho with it. The budget
+    /// lines rho printed on startup are not a diagnosis - one quiet line,
+    /// as the log from a real session showed (`code=None` on every close).
+    #[test]
+    fn an_unreaped_exit_is_one_quiet_line_whatever_stderr_held() {
+        let lines = describe_exit(&rpc::Exit {
+            code: None,
+            stderr_tail: vec!["budget: 32768T context".to_owned()],
+        });
+        assert_eq!(lines.len(), 1, "nothing to quote when WE closed it");
+        assert!(matches!(&lines[0], block::ChatBlock::Info(t) if t == "rho process exited."));
     }
 
     /// The tail is capped: a wall of log is not a diagnosis.
