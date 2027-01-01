@@ -1,0 +1,174 @@
+//! The transcript selection, as pure state: a logical position is a
+//! block, a row and a UTF-16 offset - never a pixel.
+
+use super::block::ChatBlock;
+use super::layout::Row;
+use super::{AppState, layout, selection};
+
+/// A transcript with two one-row messages, so positions are easy to
+/// name and nothing hides in a wrap.
+fn two_messages() -> AppState {
+    let mut s = AppState::default();
+    s.transcript.push(ChatBlock::Info("connected".into()));
+    s.transcript
+        .push(ChatBlock::User("first user message".into()));
+    s.transcript.push(ChatBlock::Response {
+        text: "alpha beta gamma".into(),
+        expanded: false,
+    });
+    s.transcript.push(ChatBlock::Response {
+        text: "delta epsilon".into(),
+        expanded: false,
+    });
+    s
+}
+
+/// The rows of every block, as the layout draws them.
+fn all_rows(s: &AppState) -> Vec<Vec<Row>> {
+    layout::blocks(s)
+        .into_iter()
+        .map(|(_, rows)| rows)
+        .collect()
+}
+
+/// Block `b`'s first text row, wherever the Copy button put it.
+fn text_row(s: &AppState, b: usize) -> usize {
+    let Some(r) = all_rows(s)[b]
+        .iter()
+        .position(|r| selection::row_text(r).is_some())
+    else {
+        panic!("block {b} has no text row")
+    };
+    r
+}
+
+/// Make a selection the way the floor will: anchor, focus, and the
+/// text captured between them.
+fn select(s: &AppState, anchor: selection::Pos, focus: selection::Pos) -> selection::Selection {
+    let text = selection::text(
+        &all_rows(s),
+        &selection::Selection {
+            anchor,
+            focus,
+            text: String::new(),
+        },
+    );
+    selection::Selection {
+        anchor,
+        focus,
+        text,
+    }
+}
+
+#[test]
+fn a_selection_within_one_row_is_sliced_by_utf16_offset() {
+    let s = two_messages();
+    let r = text_row(&s, 2);
+    // "alpha beta gamma" - offsets 6..10 are "beta".
+    let sel = select(
+        &s,
+        selection::Pos {
+            block: 2,
+            row: r,
+            utf16: 6,
+        },
+        selection::Pos {
+            block: 2,
+            row: r,
+            utf16: 10,
+        },
+    );
+    assert_eq!(sel.text, "beta");
+}
+
+#[test]
+fn a_selection_across_blocks_inserts_a_blank_line() {
+    let s = two_messages();
+    let sel = select(
+        &s,
+        selection::Pos {
+            block: 2,
+            row: text_row(&s, 2),
+            utf16: 6,
+        },
+        selection::Pos {
+            block: 3,
+            row: text_row(&s, 3),
+            utf16: 5,
+        },
+    );
+    assert_eq!(sel.text, "beta gamma\n\ndelta");
+}
+
+#[test]
+fn a_selection_is_read_in_document_order_whichever_way_it_was_made() {
+    let s = two_messages();
+    let r = text_row(&s, 2);
+    let sel = select(
+        &s,
+        selection::Pos {
+            block: 2,
+            row: r,
+            utf16: 10,
+        },
+        selection::Pos {
+            block: 2,
+            row: r,
+            utf16: 6,
+        },
+    );
+    assert_eq!(sel.text, "beta");
+}
+
+#[test]
+fn a_stale_position_yields_no_text_rather_than_panicking() {
+    let s = two_messages();
+    let sel = select(
+        &s,
+        selection::Pos {
+            block: 2,
+            row: text_row(&s, 2),
+            utf16: 6,
+        },
+        selection::Pos {
+            block: 9,
+            row: 0,
+            utf16: 2,
+        },
+    );
+    assert_eq!(sel.text, "", "a block that is not there selects nothing");
+}
+
+/// Two text rows in ONE block: a Markdown reply with a heading and a
+/// paragraph. The rows are joined by a single newline, not a blank one.
+#[test]
+fn two_rows_in_one_block_are_joined_by_one_newline() {
+    let mut s = AppState::default();
+    s.transcript.push(ChatBlock::Response {
+        text: "# Title\n\nbody text".into(),
+        expanded: false,
+    });
+    let rows = all_rows(&s)[0].clone();
+    let heading = rows
+        .iter()
+        .position(|r| matches!(r, Row::RichText { text, .. } if text == "Title"))
+        .unwrap_or_else(|| panic!("no Title row: {rows:?}"));
+    let body = rows
+        .iter()
+        .position(|r| matches!(r, Row::RichText { text, .. } if text == "body text"))
+        .unwrap_or_else(|| panic!("no body row: {rows:?}"));
+    let sel = select(
+        &s,
+        selection::Pos {
+            block: 0,
+            row: heading,
+            utf16: 0,
+        },
+        selection::Pos {
+            block: 0,
+            row: body,
+            utf16: 4,
+        },
+    );
+    assert_eq!(sel.text, "Title\nbody");
+}

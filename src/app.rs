@@ -70,6 +70,9 @@ mod model_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod roster_tests;
+pub mod selection;
+#[cfg(test)]
+mod selection_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod stream_tests;
@@ -403,6 +406,9 @@ pub struct AppState {
     pub redirect_focus: Option<usize>,
     /// The transcript: the chat's blocks.
     pub transcript: store::Transcript,
+    /// The transcript selection, if any - logical positions plus the
+    /// text they covered when the drag ended.
+    pub selection: Option<selection::Selection>,
     /// The next request id. Ids are never reused within a session.
     next_id: u64,
 }
@@ -414,6 +420,7 @@ impl Default for AppState {
             theme: LIGHT,
             dpi: 96,
             connection: Connection::Starting,
+            selection: None,
             pending: rpc::Pending::default(),
             usage: agent::UsageState::default(),
             current_model: String::new(),
