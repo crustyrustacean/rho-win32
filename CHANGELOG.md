@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-Session import and export: a conversation from another project becomes a new,
+Tables render as grids, session import and export: a conversation from another project becomes a new,
 independent copy in this one, and a conversation can be taken out of it as
 its native archive - and the window's own words say what happened to it.
 
@@ -61,6 +61,23 @@ long context no longer lags.
   reverse-engineering the render.
 - A harness query for the transcript selection (`MSG_QUERY_SELECTION`):
   anchor, focus and text as the app holds them, to the UTF-16 unit.
+
+### Fixed
+
+- **Markdown tables** render as a grid instead of raw pipes across wrapped
+  paragraphs. The parser emits a `Table` block (escaped and code-span pipes
+  honoured, the `:---:` alignment row read per column, a table ends at a block
+  boundary); the app carries it as one row whose text is the canonical TSV,
+  so `visible_text`, selection and the clipboard all read one string; the
+  floor measures each cell at its natural width and reflows the same layout
+  at its column's width (bold header and inline spans intact), with a
+  `table_widths` that fills, then shrinks with a floor, then splits evenly.
+  Zebra bands, a header rule in the ink, hairlines, a frame. A drag across
+  two cells copies `a	b` - what a spreadsheet expects. Two parser fixes
+  came out of the review: the emphasis scanners split a multibyte character
+  after a backslash (`[PAIN] #66`), and the synthetic-cell padding budget is
+  per response, not per table.
+
 
 ### Fixed
 - **A refused clipboard write loses nothing, and says so.** The clipboard

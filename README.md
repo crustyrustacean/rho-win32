@@ -35,6 +35,11 @@ real window. The list is the plan as much as the record.)
   another project in as a new, independent copy (the original is untouched;
   branches and usage history come along; a fresh session id). Offered only when
   rho advertises it; the operator confirms the trusted copy before anything is sent.
+- **Markdown** — headings, lists, blockquotes, fenced code (monospace, with
+  its language), inline bold/italic/code/strike/links, horizontal rules, and
+  **tables**: a GFM table renders as a grid (bold header with a rule under it,
+  zebra bands, column alignment honoured, cells wrapping in their column) and
+  copies as tab-separated cells so a paste into a spreadsheet lands in columns.
 - **Export session** — File > Export session... saves the active session as
   its native `.jsonl` through the common Save dialog (`rho-<session id>.jsonl`
   suggested), all branches and history included, and never over an existing
