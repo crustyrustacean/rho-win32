@@ -902,7 +902,9 @@ pub fn transcript_lines(s: &AppState) -> Vec<String> {
     transcript_rows(s)
         .into_iter()
         .map(|row| match row {
-            layout::Row::Text(t, _) | layout::Row::RichText { text: t, .. } => t,
+            layout::Row::Text(t, _)
+            | layout::Row::RichText { text: t, .. }
+            | layout::Row::Table { text: t, .. } => t,
             layout::Row::Button { label, .. } => format!("[{label}]"),
             layout::Row::Input { draft, hint, .. } => {
                 format!("> {}", if draft.is_empty() { hint } else { draft })
@@ -927,9 +929,9 @@ pub fn visible_text(s: &AppState) -> String {
         lines.push("@modal".to_owned());
         for row in &rows {
             match row {
-                layout::Row::Text(t, _) | layout::Row::RichText { text: t, .. } => {
-                    lines.push(t.clone())
-                }
+                layout::Row::Text(t, _)
+                | layout::Row::RichText { text: t, .. }
+                | layout::Row::Table { text: t, .. } => lines.push(t.clone()),
                 layout::Row::Button { label, .. } => lines.push(format!("[{label}]")),
                 layout::Row::Input { draft, hint, .. } => {
                     let shown = if draft.is_empty() { hint } else { draft };
@@ -1469,7 +1471,7 @@ pub fn handle_modal_key(s: &mut AppState, event: KeyEvent) -> Effects {
     let clickable: Vec<usize> = rows
         .iter()
         .enumerate()
-        .filter(|(_, r)| !matches!(r, layout::Row::Text(..) | layout::Row::RichText { .. }))
+        .filter(|(_, r)| matches!(r, layout::Row::Button { .. } | layout::Row::Input { .. }))
         .map(|(i, _)| i)
         .collect();
     match event.key {

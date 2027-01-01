@@ -23,7 +23,9 @@ fn text(rows: &[Row]) -> Vec<&str> {
     };
     rows.iter()
         .map(|r| match r {
-            Row::Text(t, _) | Row::RichText { text: t, .. } => t.as_str(),
+            Row::Text(t, _) | Row::RichText { text: t, .. } | Row::Table { text: t, .. } => {
+                t.as_str()
+            }
             Row::Button { label, .. } => label.as_str(),
             Row::Input { draft, .. } => draft.as_str(),
         })

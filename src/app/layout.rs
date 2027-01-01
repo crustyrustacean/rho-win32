@@ -73,6 +73,12 @@ pub enum Row {
         spans: Vec<Span>,
         style: Style,
     },
+    /// One measured grid. Selection offsets index the canonical TSV text.
+    Table {
+        text: String,
+        align: Vec<markdown::Align>,
+        rows: Vec<Vec<markdown::RichText>>,
+    },
     /// A button, with the action it performs.
     Button { label: String, action: Action },
     /// A one-line text input: its draft (what the user has typed), the
@@ -219,18 +225,18 @@ fn markdown_rows(text: &str) -> Vec<Row> {
                 spans: text.spans,
                 style: Style::Quote,
             }),
-            // Until grid layout lands, keep the whole table in one TSV row.
-            MdBlock::Table { rows: table, .. } => {
+            MdBlock::Table { rows: table, align } => {
                 let lines = table.iter().map(|row| {
                     row.iter()
                         .map(|cell| cell.text.as_str())
                         .collect::<Vec<_>>()
                         .join("\t")
                 });
-                rows.push(Row::Text(
-                    lines.collect::<Vec<_>>().join("\n"),
-                    Style::Response,
-                ));
+                rows.push(Row::Table {
+                    text: lines.collect::<Vec<_>>().join("\n"),
+                    align,
+                    rows: table,
+                });
             }
             MdBlock::Rule => rows.push(Row::Text(String::new(), Style::Rule)),
         }
@@ -420,9 +426,49 @@ pub struct Placed {
     pub framed: bool,
 }
 
+/// Fit padded column maxima to the available width. Share spare room
+/// equally. When shrinking, pin small columns at 32 DIPs and rescale
+/// the rest proportionally. If even that won't fit, split evenly.
+pub fn table_widths(natural: &[f32], available: f32) -> Vec<f32> {
+    const MIN: f32 = 32.0;
+    if natural.is_empty() {
+        return Vec::new();
+    }
+    let count = natural.len() as f32;
+    if available <= count * MIN {
+        return vec![available.max(0.0) / count; natural.len()];
+    }
+    let mut widths: Vec<_> = natural.iter().map(|w| w.max(MIN)).collect();
+    let mut total: f32 = widths.iter().sum();
+    if total <= available {
+        let extra = (available - total) / count;
+        for w in &mut widths {
+            *w += extra;
+        }
+        return widths;
+    }
+
+    // Once the smallest remaining column fits, all larger ones fit too.
+    let mut sorted = widths.clone();
+    sorted.sort_unstable_by(f32::total_cmp);
+    let mut remaining = available;
+    for w in sorted {
+        if w * (remaining / total) >= MIN {
+            break;
+        }
+        remaining -= MIN;
+        total -= w;
+    }
+    let scale = remaining / total;
+    for w in &mut widths {
+        *w = (*w * scale).max(MIN);
+    }
+    widths
+}
+
 /// Position every row of every block. `frames` and `rows` are one entry
 /// per block (what [`block_rows`] returned); `heights` holds the measured
-/// text height for each `Row::Text` in order (buttons and inputs have
+/// height for each text row or whole table in order (buttons and inputs have
 /// fixed heights). Returns each row's placement and the column's total
 /// height.
 pub fn place(
@@ -460,7 +506,9 @@ pub fn place(
                 line_top = y;
             }
             let height = match row {
-                Row::Text(_, _) | Row::RichText { .. } => h.next().copied().unwrap_or(0.0),
+                Row::Text(_, _) | Row::RichText { .. } | Row::Table { .. } => {
+                    h.next().copied().unwrap_or(0.0)
+                }
                 Row::Button { .. } => m.button_h,
                 Row::Input { .. } => m.input_h,
             };
@@ -1040,7 +1088,7 @@ pub fn help_dialog() -> super::TextDialog {
     let body = rows
         .into_iter()
         .filter_map(|r| match r {
-            Row::Text(t, _) | Row::RichText { text: t, .. } => Some(t),
+            Row::Text(t, _) | Row::RichText { text: t, .. } | Row::Table { text: t, .. } => Some(t),
             _ => None,
         })
         .collect::<Vec<_>>()

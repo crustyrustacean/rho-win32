@@ -176,7 +176,7 @@ pub fn text_row_of(blocks: &[(super::layout::Frame, Vec<Row>)], block: usize) ->
 /// The text a `Row` displays, or `None` for a button or input.
 pub fn row_text(row: &Row) -> Option<&str> {
     match row {
-        Row::Text(t, _) | Row::RichText { text: t, .. } => Some(t),
+        Row::Text(t, _) | Row::RichText { text: t, .. } | Row::Table { text: t, .. } => Some(t),
         Row::Button { .. } | Row::Input { .. } => None,
     }
 }

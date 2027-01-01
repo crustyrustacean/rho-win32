@@ -62,6 +62,32 @@ use windows::core::{Result, w};
 use windows_numerics::Vector2;
 
 use crate::app::{self, Rgba, Theme};
+mod table;
+
+#[derive(Clone)]
+enum RowLayout {
+    Text(IDWriteTextLayout),
+    Table(std::rc::Rc<table::Table>),
+}
+impl RowLayout {
+    fn text(&self) -> Option<&IDWriteTextLayout> {
+        match self {
+            Self::Text(l) => Some(l),
+            Self::Table(_) => None,
+        }
+    }
+    fn height(&self) -> Result<f32> {
+        match self {
+            Self::Table(t) => Ok(t.height),
+            Self::Text(l) => {
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                // SAFETY: live layout and local out-parameter.
+                unsafe { l.GetMetrics(&mut metrics) }?;
+                Ok(metrics.height)
+            }
+        }
+    }
+}
 
 const MARGIN: f32 = 16.0;
 /// Row indices at or above this, in the harness's rect query, mean
@@ -330,9 +356,9 @@ pub(super) struct D2dRenderer {
     /// A `Frame` at a different scale rebuilds them all - the sizes are
     /// the design sizes times the scale.
     formats_scale: u16,
-    /// One text layout per `Row::Text` of the transcript, in order, and
+    /// One layout per text or table row of the transcript, in order, and
     /// where every row was placed. Both rebuilt by every `layout()`.
-    row_layouts: Vec<IDWriteTextLayout>,
+    row_layouts: Vec<RowLayout>,
     /// What each `row_layouts[i]` was built from - the row, the
     /// width, and the height it measured. A paint that changed neither
     /// the row nor the width reuses the layout AND the height - which
@@ -350,7 +376,7 @@ pub(super) struct D2dRenderer {
     /// resolves to the action that was DRAWN, not to whatever the app's
     /// state says now.
     modal_flat: Vec<FlatRow>,
-    modal_text: Vec<IDWriteTextLayout>,
+    modal_text: Vec<RowLayout>,
     modal_card: Option<D2D_RECT_F>,
     modal_rows: Vec<app::layout::Row>,
     /// The transcript's rows as last laid out, block by block, so a
@@ -421,13 +447,13 @@ struct FrameRect {
 /// `&mut Target` can coexist with reading them (see `draw`).
 struct Taken {
     flat: Vec<FlatRow>,
-    row_layouts: Vec<IDWriteTextLayout>,
+    row_layouts: Vec<RowLayout>,
     row_cache: Vec<(app::layout::Row, f32, f32)>,
     frame_rects: Vec<FrameRect>,
     status_layouts: Vec<IDWriteTextLayout>,
     composer_layout: Option<IDWriteTextLayout>,
     modal_flat: Vec<FlatRow>,
-    modal_text: Vec<IDWriteTextLayout>,
+    modal_text: Vec<RowLayout>,
     modal_card: Option<D2D_RECT_F>,
     modal_rows: Vec<app::layout::Row>,
 }
@@ -723,6 +749,19 @@ impl D2dRenderer {
         unsafe {
             for row in &frame.modal {
                 let (text, max_w, max_h) = match row {
+                    app::layout::Row::Table { align, rows, .. } => {
+                        self.modal_text.push(RowLayout::Table(
+                            table::Table::build(
+                                &self.dwrite,
+                                &self.doc_format,
+                                align,
+                                rows,
+                                text_w,
+                            )?
+                            .into(),
+                        ));
+                        continue;
+                    }
                     app::layout::Row::Text(t, _) | app::layout::Row::RichText { text: t, .. } => {
                         (t.clone(), text_w, f32::MAX)
                     }
@@ -734,21 +773,20 @@ impl D2dRenderer {
                         (shown.clone(), f32::MAX, m.input_h)
                     }
                 };
-                self.modal_text.push(self.dwrite.CreateTextLayout(
-                    &text.encode_utf16().collect::<Vec<_>>(),
-                    &self.doc_format,
-                    max_w,
-                    max_h,
-                )?);
+                self.modal_text
+                    .push(RowLayout::Text(self.dwrite.CreateTextLayout(
+                        &text.encode_utf16().collect::<Vec<_>>(),
+                        &self.doc_format,
+                        max_w,
+                        max_h,
+                    )?));
             }
         }
-        let mut heights = Vec::with_capacity(self.modal_text.len());
-        for l in &self.modal_text {
-            let mut metrics = DWRITE_TEXT_METRICS::default();
-            // SAFETY: out-pointer to an initialized local; layout is live.
-            unsafe { l.GetMetrics(&mut metrics) }?;
-            heights.push(metrics.height);
-        }
+        let heights = self
+            .modal_text
+            .iter()
+            .map(RowLayout::height)
+            .collect::<Result<Vec<_>>>()?;
         let rows: Vec<app::layout::Row> = frame.modal.clone();
         let (placed, content_h) =
             app::layout::place(&[(app::layout::Frame::None, rows.clone())], &heights, &m);
@@ -772,7 +810,9 @@ impl D2dRenderer {
             .rposition(|r| {
                 matches!(
                     r,
-                    app::layout::Row::Text(..) | app::layout::Row::RichText { .. }
+                    app::layout::Row::Text(..)
+                        | app::layout::Row::RichText { .. }
+                        | app::layout::Row::Table { .. }
                 )
             })
             .map(|i| i + 1)
@@ -795,6 +835,9 @@ impl D2dRenderer {
             let lift = if ti >= trailing_from { shift } else { 0.0 };
             let top = card.top + MODAL_PAD + p.top - lift;
             let (kind, style, text) = match row {
+                app::layout::Row::Table { .. } => {
+                    (RowKind::Text, app::layout::Style::Response, Some(ti))
+                }
                 app::layout::Row::Text(_, style) | app::layout::Row::RichText { style, .. } => {
                     (RowKind::Text, *style, Some(ti))
                 }
@@ -815,7 +858,9 @@ impl D2dRenderer {
             };
             let is_text = matches!(
                 row,
-                app::layout::Row::Text(_, _) | app::layout::Row::RichText { .. }
+                app::layout::Row::Text(_, _)
+                    | app::layout::Row::RichText { .. }
+                    | app::layout::Row::Table { .. }
             );
             let is_input = matches!(row, app::layout::Row::Input { .. });
             let r = if is_text {
@@ -833,7 +878,8 @@ impl D2dRenderer {
                     bottom: top + m.input_h,
                 }
             } else {
-                let w = label_width(self.modal_text.get(ti))? + 2.0 * m.padding;
+                let w = label_width(self.modal_text.get(ti).and_then(RowLayout::text))?
+                    + 2.0 * m.padding;
                 let r = D2D_RECT_F {
                     left: btn_x,
                     top,
@@ -855,7 +901,7 @@ impl D2dRenderer {
                 label: if is_text {
                     None
                 } else {
-                    self.modal_text.get(ti).cloned()
+                    self.modal_text.get(ti).and_then(RowLayout::text).cloned()
                 },
                 row: ti,
             });
@@ -886,8 +932,17 @@ impl D2dRenderer {
         let wanted: Vec<(app::layout::Row, f32, bool)> = frame
             .transcript
             .iter()
-            .flat_map(|b| b.rows.iter())
-            .filter_map(|r| match r {
+            .flat_map(|b| b.rows.iter().map(move |r| (b.frame, r)))
+            .filter_map(|(frame, r)| match r {
+                app::layout::Row::Table { .. } => Some((
+                    r.clone(),
+                    if frame == app::layout::Frame::None {
+                        col_right - col_left
+                    } else {
+                        text_w
+                    },
+                    false,
+                )),
                 app::layout::Row::Text(_, style) => {
                     let mono = matches!(
                         style,
@@ -918,8 +973,9 @@ impl D2dRenderer {
         self.row_layouts = wanted
             .into_iter()
             .enumerate()
-            .map(|(i, (row, w, mono))| -> Result<IDWriteTextLayout> {
+            .map(|(i, (row, w, mono))| -> Result<RowLayout> {
                 let style = match &row {
+                    app::layout::Row::Table { .. } => app::layout::Style::Response,
                     app::layout::Row::Text(_, st)
                     | app::layout::Row::RichText { style: st, .. } => *st,
                     _ => unreachable!("only text rows are wanted"),
@@ -938,23 +994,22 @@ impl D2dRenderer {
                 } else {
                     &self.doc_format
                 };
-                let built = match &row {
+                let l = match &row {
+                    app::layout::Row::Table { align, rows, .. } => RowLayout::Table(
+                        table::Table::build(&self.dwrite, fmt, align, rows, w)?.into(),
+                    ),
                     app::layout::Row::Text(t, style) => {
-                        build_styled_layout(&self.dwrite, fmt, t, &[], *style, w)
+                        RowLayout::Text(build_styled_layout(&self.dwrite, fmt, t, &[], *style, w)?)
                     }
-                    app::layout::Row::RichText { text, spans, style } => {
-                        build_styled_layout(&self.dwrite, fmt, text, spans, *style, w)
-                    }
+                    app::layout::Row::RichText { text, spans, style } => RowLayout::Text(
+                        build_styled_layout(&self.dwrite, fmt, text, spans, *style, w)?,
+                    ),
                     _ => unreachable!("only text rows are wanted"),
                 };
-                let l = built?;
-                let mut metrics = DWRITE_TEXT_METRICS::default();
-                // SAFETY: out-pointer to an initialized local; layout is live.
-                unsafe { l.GetMetrics(&mut metrics) }?;
                 let h = match style {
                     app::layout::Style::Rule => 10.0,
-                    app::layout::Style::CodeBlock => metrics.height + 2.0 * m.padding,
-                    _ => metrics.height,
+                    app::layout::Style::CodeBlock => l.height()? + 2.0 * m.padding,
+                    _ => l.height()?,
                 };
                 cache.push((row, w, h));
                 heights.push(h);
@@ -1008,6 +1063,9 @@ impl D2dRenderer {
                 }
                 let mut input_end = None;
                 let (kind, style, label, text) = match row {
+                    app::layout::Row::Table { .. } => {
+                        (RowKind::Text, app::layout::Style::Response, None, Some(ti))
+                    }
                     app::layout::Row::Text(_, style) | app::layout::Row::RichText { style, .. } => {
                         (RowKind::Text, *style, None, Some(ti))
                     }
@@ -1507,7 +1565,9 @@ impl D2dRenderer {
             app::layout::Row::Button { action, .. } | app::layout::Row::Input { action, .. } => {
                 Some(action.clone())
             }
-            app::layout::Row::Text(..) | app::layout::Row::RichText { .. } => None,
+            app::layout::Row::Text(..)
+            | app::layout::Row::RichText { .. }
+            | app::layout::Row::Table { .. } => None,
         }
     }
 
@@ -1543,7 +1603,9 @@ impl D2dRenderer {
             app::layout::Row::Button { action, .. } | app::layout::Row::Input { action, .. } => {
                 Some(action.clone())
             }
-            app::layout::Row::Text(..) | app::layout::Row::RichText { .. } => None,
+            app::layout::Row::Text(..)
+            | app::layout::Row::RichText { .. }
+            | app::layout::Row::Table { .. } => None,
         }
     }
 
@@ -1597,6 +1659,10 @@ impl D2dRenderer {
         // quote shift: the same arithmetic the draw uses ([PAIN] #63).
         let (dx, dy) = text_origin(flat.style);
         let (lx, ly) = (at.x - flat.rect.left - dx, y - flat.rect.top - dy);
+        let (layout, start, lx, ly) = match layout {
+            RowLayout::Text(l) => (l, 0, lx, ly),
+            RowLayout::Table(t) => t.hit(lx, ly)?,
+        };
         let mut trailing = windows::core::BOOL(0);
         let mut inside = windows::core::BOOL(0);
         let mut metrics = DWRITE_HIT_TEST_METRICS::default();
@@ -1606,7 +1672,7 @@ impl D2dRenderer {
         Some(app::selection::Pos {
             block,
             row,
-            utf16: metrics.textPosition,
+            utf16: start + metrics.textPosition,
             // The half of the glyph the mouse is on: kept, because the
             // app decides what a press grabs ([PAIN] #63).
             trailing: trailing.as_bool(),
@@ -1690,11 +1756,13 @@ impl D2dRenderer {
             .map(|(_, rows)| rows.len())
             .sum();
         let row = offset + in_block;
-        let (x, y, _, h) = self.transcript_row_rect_px(hwnd, row)?;
+        let bounds @ (x, y, _, h) = self.transcript_row_rect_px(hwnd, row)?;
         // The row's rect is the whole column; a drag wants the TEXT.
         // DirectWrite's metrics say how wide the glyphs are.
         let flat = self.flat.get(self.flat_of_row(row)?)?;
-        let layout = self.row_layouts.get(flat.text?)?;
+        let RowLayout::Text(layout) = self.row_layouts.get(flat.text?)? else {
+            return Some(bounds);
+        };
         let mut metrics = DWRITE_TEXT_METRICS::default();
         // SAFETY: plain COM call on a live layout; out-pointer to a local.
         unsafe { layout.GetMetrics(&mut metrics) }.ok()?;
@@ -1849,12 +1917,7 @@ struct RowsInk<'a> {
     cull: Option<(f32, f32)>,
 }
 
-fn draw_rows(
-    target: &mut Target,
-    rows: &[FlatRow],
-    layouts: &[IDWriteTextLayout],
-    ink: RowsInk<'_>,
-) {
+fn draw_rows(target: &mut Target, rows: &[FlatRow], layouts: &[RowLayout], ink: RowsInk<'_>) {
     let RowsInk {
         palette,
         paper,
@@ -1948,50 +2011,19 @@ fn draw_rows(
                     if let Some(i) = row.text
                         && let Some(l) = layouts.get(i)
                     {
-                        // The selection, behind the glyphs: DirectWrite's
-                        // own rects for the range - one per line the
-                        // range spans, so a wrapped selection follows
-                        // its wrap.
-                        if !row.selected_ranges.is_empty() {
-                            target.fill.SetColor(&color(palette.selection));
-                            for &(a, z) in &row.selected_ranges {
-                                // A range spans at most one rect per
-                                // line; 64 lines is beyond any row here.
-                                let mut rects = [DWRITE_HIT_TEST_METRICS::default(); 64];
-                                let mut n = 0u32;
-                                if l.HitTestTextRange(
-                                    a,
-                                    z - a,
-                                    origin_x,
-                                    origin_y,
-                                    Some(&mut rects),
-                                    &mut n,
-                                )
-                                .is_ok()
-                                {
-                                    for hm in rects.iter().take(n as usize) {
-                                        target.rt.FillRectangle(
-                                            &D2D_RECT_F {
-                                                left: hm.left,
-                                                top: hm.top,
-                                                right: hm.left + hm.width,
-                                                bottom: hm.top + hm.height,
-                                            },
-                                            &target.fill,
-                                        );
-                                    }
-                                }
+                        match l {
+                            RowLayout::Table(t) => {
+                                t.draw(target, r, palette, &row.selected_ranges, cull)
                             }
+                            RowLayout::Text(l) => draw_text(
+                                target,
+                                l,
+                                origin_x,
+                                origin_y,
+                                palette.selection,
+                                row.selected_ranges.iter().copied(),
+                            ),
                         }
-                        target.rt.DrawTextLayout(
-                            Vector2 {
-                                x: origin_x,
-                                y: origin_y,
-                            },
-                            l,
-                            &target.row_ink,
-                            D2D1_DRAW_TEXT_OPTIONS_NONE,
-                        );
                     }
                 }
                 RowKind::Button => {
@@ -2061,6 +2093,55 @@ fn draw_rows(
                 }
             }
         }
+    }
+}
+
+fn draw_text(
+    target: &mut Target,
+    l: &IDWriteTextLayout,
+    origin_x: f32,
+    origin_y: f32,
+    selection: Rgba,
+    ranges: impl Iterator<Item = (u32, u32)>,
+) {
+    // SAFETY: live layout, brushes and render target; the hit-test buffer lives through the call.
+    unsafe {
+        // The selection, behind the glyphs: DirectWrite's
+        // own rects for the range - one per line the
+        // range spans, so a wrapped selection follows
+        // its wrap.
+
+        for (a, z) in ranges {
+            target.fill.SetColor(&color(selection));
+            // A range spans at most one rect per
+            // line; 64 lines is beyond any row here.
+            let mut rects = [DWRITE_HIT_TEST_METRICS::default(); 64];
+            let mut n = 0u32;
+            if l.HitTestTextRange(a, z - a, origin_x, origin_y, Some(&mut rects), &mut n)
+                .is_ok()
+            {
+                for hm in rects.iter().take(n as usize) {
+                    target.rt.FillRectangle(
+                        &D2D_RECT_F {
+                            left: hm.left,
+                            top: hm.top,
+                            right: hm.left + hm.width,
+                            bottom: hm.top + hm.height,
+                        },
+                        &target.fill,
+                    );
+                }
+            }
+        }
+        target.rt.DrawTextLayout(
+            Vector2 {
+                x: origin_x,
+                y: origin_y,
+            },
+            l,
+            &target.row_ink,
+            D2D1_DRAW_TEXT_OPTIONS_NONE,
+        );
     }
 }
 
@@ -2278,8 +2359,13 @@ mod transcript_tests {
             let (mut x, mut y) = (0.0, 0.0);
             let mut hit = DWRITE_HIT_TEST_METRICS::default();
             // SAFETY: out-pointers to locals; the layout is live.
-            unsafe { r.row_layouts[0].HitTestTextPosition(utf16, false, &mut x, &mut y, &mut hit) }
-                .expect("hit test");
+            unsafe {
+                r.row_layouts[0]
+                    .text()
+                    .unwrap()
+                    .HitTestTextPosition(utf16, false, &mut x, &mut y, &mut hit)
+            }
+            .expect("hit test");
             let rect = r.flat[0].rect;
             // The probe in CLIENT coordinates, where a click arrives:
             // the row's rect is in transcript coordinates, below the
@@ -2884,6 +2970,36 @@ mod transcript_tests {
     }
 
     #[test]
+    fn table_hits_use_tsv_offsets_and_narrow_columns_wrap() {
+        let mut r = D2dRenderer::new().unwrap();
+        let (_, rows) = app::layout::block_rows(0, &app::block::ChatBlock::Response {
+            text: "| \u{1f600} | Right |\n| :---: | ---: |\n| a | **b** |\n| c | a much longer string of words for wrapping |".into(),
+            expanded: true,
+        }, None);
+        let f = frame_with(vec![block(app::layout::Frame::None, rows)]);
+        r.layout(&f, 640.0, 600.0).unwrap();
+        assert_eq!(r.flat.len(), 1);
+        let rect = r.flat[0].rect;
+        let height = rect.bottom - rect.top;
+        let hit = |x| {
+            r.transcript_pos(
+                app::Point {
+                    x,
+                    y: r.header_height() + MARGIN + rect.top + height / 2.0,
+                },
+                0.0,
+            )
+            .unwrap()
+        };
+        assert_eq!(hit(rect.left + 75.0).utf16, 9, "centered first column");
+        assert_eq!(hit(rect.left + 1.0).utf16, 9);
+        assert_eq!(hit(rect.right - 1.0).release_edge(false), 12);
+        r.layout(&f, 190.0, 600.0).unwrap();
+        let narrow = r.flat[0].rect;
+        assert!(narrow.bottom - narrow.top > height);
+    }
+
+    #[test]
     fn markdown_response_builds_styled_dwrite_layouts_and_measures_code_and_rule() {
         let mut r = D2dRenderer::new().unwrap();
         let (_, md_rows) = app::layout::block_rows(
@@ -2916,6 +3032,8 @@ let x = 1;
         // SAFETY: out-pointer to an initialized local; layout is live.
         unsafe {
             r.row_layouts[1]
+                .text()
+                .unwrap()
                 .GetFontWeight(6, &mut weight, None)
                 .unwrap();
         }

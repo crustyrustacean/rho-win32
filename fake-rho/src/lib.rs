@@ -97,8 +97,14 @@ pub fn reply_with(state: &mut Replier, line: &str) -> Option<Vec<String>> {
         state.paused_at_approval = true;
         return Some(out);
     }
-    if method == "prompt" && msg.map(|m| m.contains("long")).unwrap_or(false) {
-        let reply = "word ".repeat(2600);
+    let scripted = match (method.as_str(), msg) {
+        ("prompt", Some("tiny table")) => {
+            Some("| Left | Right |\n| --- | --- |\n| a | b |".to_owned())
+        }
+        ("prompt", Some(m)) if m.contains("long") => Some("word ".repeat(2600)),
+        _ => None,
+    };
+    if let Some(reply) = scripted {
         return Some(vec![
             json!({"jsonrpc":"2.0","id":id,"result":{}}).to_string(),
             r#"{"jsonrpc":"2.0","method":"agent/start","params":{}}"#.to_owned(),

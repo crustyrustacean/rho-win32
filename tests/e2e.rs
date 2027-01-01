@@ -1173,6 +1173,80 @@ fn three_selections_in_a_row_copy_three_different_things() {
     });
 }
 
+#[test]
+#[ignore = "launches the window; the gate runs it with --ignored"]
+fn a_table_shows_tsv_draws_a_header_rule_and_copies_two_cells() {
+    support::run(
+        "table: ordered cells, a rule under the header and a two-cell copy",
+        || {
+            let app = App::launch_fake(&[])?;
+            app.wait_title("Connected")?;
+            app.type_text("tiny table");
+            app.key(0x0D);
+            app.wait_text("Right")?;
+            let shown = app.visible_text();
+            assert!(
+                shown.contains("\nLeft\tRight\na\tb\n"),
+                "expected consecutive TSV rows, got {shown:?}"
+            );
+
+            // Info, prompt, reply. The reply's only text is the table;
+            // its drawn bounds cover two single-line rows, not the column.
+            let (x, y, w, h) =
+                support::wait_for("the reply table's drawn bounds", support::secs(5), || {
+                    app.text_row_rect(2)
+                })?;
+            // A header RULE is ink: a line DARKER than the row above it
+            // and darker than the row below, across most of the width, and
+            // THIN - the zebra tint's edge is a step between two fills
+            // (darker above, lighter below), which "darker than both"
+            // excludes; a fill region several rows tall fails the thin
+            // test. The first version of this check only asked for "a
+            // change", and the zebra edge satisfied it with the rule
+            // removed - the sabotage found the hole ([PAIN] #67]).
+            support::wait_for("a rule below the table header", support::secs(5), || {
+                let image = win::capture(app.hwnd).ok()?;
+                let gap = (h / 12).max(2);
+                let lum = |col: i32, line: i32| -> i32 {
+                    let c = image.rgb(col, line);
+                    c.0 as i32 + c.1 as i32 + c.2 as i32
+                };
+                (y + 2 * h / 5..=y + 3 * h / 5)
+                    .any(|line| {
+                        let hits = (x..x + w)
+                            .filter(|&col| {
+                                let here = lum(col, line);
+                                let above = lum(col, line - gap);
+                                let below = lum(col, line + gap);
+                                // Ink over paper, whichever is lighter: the
+                                // rule stands off from BOTH sides the same
+                                // way (the zebra edge is a step - one side
+                                // up, one side down - and fails this).
+                                let off_above = (here - above).abs() > 24;
+                                let off_below = (here - below).abs() > 24;
+                                let same_way = (here > above) == (here > below);
+                                // Thin: a couple of rows, not a fill.
+                                let thin = (below - lum(col, line + 2 * gap)).abs() < 8;
+                                off_above && off_below && same_way && thin
+                            })
+                            .count();
+                        hits * 5 >= w as usize * 4
+                    })
+                    .then_some(())
+            })?;
+
+            let body = y + 3 * h / 4;
+            app.drag(x + 1, body, x + w - 2, body);
+            app.sync();
+            app.empty_clipboard();
+            app.command(id_of(Command::Copy));
+            app.sync();
+            assert_eq!(app.clipboard_text().as_deref(), Some("a\tb"));
+            Ok(())
+        },
+    );
+}
+
 /// The handoff's second slice: a left-drag across a message's text
 /// selects it, Ctrl+C puts the swept text on the clipboard - read back
 /// from the clipboard itself - and the draft is left alone.

@@ -658,3 +658,21 @@ fn a_drag_right_ending_on_a_glyphs_right_half_takes_that_glyph() {
         Some("ta")
     );
 }
+
+#[test]
+fn table_selection_and_visible_text_share_tsv_offsets() {
+    let mut s = AppState::default();
+    s.transcript.push(ChatBlock::Response {
+        text: "| L | R |\n| --- | --- |\n| **a** | b |".into(),
+        expanded: false,
+    });
+    assert!(super::visible_text(&s).contains("\nL\tR\na\tb\n"));
+    let at = |utf16| selection::Pos {
+        block: 0,
+        row: 0,
+        utf16,
+        trailing: false,
+    };
+    assert_eq!(select(&s, at(4), at(7)).text, "a\tb");
+    assert_eq!(select(&s, at(7), at(2)).text, "R\na\tb");
+}

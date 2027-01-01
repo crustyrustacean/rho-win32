@@ -937,3 +937,41 @@ fn the_row_cache_hits_on_no_change_and_misses_on_either_input() {
         "the redirect text must reach the input row"
     );
 }
+
+#[test]
+fn table_keeps_rich_cells_and_consumes_one_height() {
+    let block = ChatBlock::Response {
+        text: "| L | R |\n| :--- | ---: |\n| **a** | b |\n\nafter".into(),
+        expanded: false,
+    };
+    let grid = block_rows(0, &block, None);
+    let Row::Table { text, align, rows } = &grid.1[0] else {
+        panic!("lost table structure");
+    };
+    use super::markdown::{Align, SpanKind};
+    assert_eq!(text, "L\tR\na\tb");
+    assert_eq!(align, &[Align::Left, Align::Right]);
+    assert_eq!(rows[1][0].spans[0].kind, SpanKind::Bold);
+    let metrics = Metrics {
+        block_gap: 0.,
+        row_gap: 2.,
+        padding: 0.,
+        button_h: 20.,
+        input_h: 22.,
+    };
+    let (placed, _) = place(&[grid], &[60., 15.], &metrics);
+    assert_eq!(placed[0][0].height, 60.);
+    assert_eq!(placed[0][1].top, 62.);
+    assert_eq!(placed[0][1].height, 15.);
+}
+
+#[test]
+fn table_widths_fill_the_column_without_crushing_short_cells() {
+    use super::layout::table_widths;
+    assert!(table_widths(&[], 100.).is_empty());
+    assert_eq!(table_widths(&[0., 0.], 120.), [60., 60.]);
+    assert_eq!(table_widths(&[40., 60.], 140.), [60., 80.]);
+    assert_eq!(table_widths(&[100., 200.], 150.), [50., 100.]);
+    assert_eq!(table_widths(&[32., 120., 240.], 212.), [32., 60., 120.]);
+    assert_eq!(table_widths(&[40., 400.], 20.), [10., 10.]);
+}
